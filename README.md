@@ -11,8 +11,10 @@ eagent is one Erlang/OTP node and one rebar3 project. It runs entirely on your o
 - **owner agents** for devices and software components: monitoring, diagnoses, maintenance and improvement
   proposals, with people approving what acts;
 - **a coding agent** on a local model, with a sandbox, coding tools and Lean 4 proofs. On our local comparison it
-  passed 18 of 24 Erlang tasks, against Claude Code's 15 and Hermes' 18 on the same model:
-  [docs/BENCHMARK.md](docs/BENCHMARK.md);
+  passed 18 of 24 Erlang tasks, against Claude Code's 15 and Hermes' 18 on the same model. That's a small comparison
+  for our own decision, not a general benchmark: eight tasks on one code base, one local model (Qwen3-Coder-Next),
+  three runs each, and eagent's figure is from a later round, after its tools were improved
+  ([docs/BENCHMARK.md](docs/BENCHMARK.md));
 - and, as a courtesy for anyone trying it, **a small private chat assistant** in one command (below).
 
 **The main interface is a command prompt,** `eagent`, integrated with byobu: ask an instance in plain text, and
@@ -31,6 +33,20 @@ machines) and L1 (FVLLMP: models, router, memory, federation), plus L2 (developm
 development process. What each layer gives eagent: [docs/FVLLMP.md](docs/FVLLMP.md). FVLLMP's website:
 [fvllmp.quanterall.com](https://fvllmp.quanterall.com).
 
+```mermaid
+flowchart TB
+    L4["<b>L4 · the application</b><br/>what the layers below develop and run: the first was TechUPGRADE"]
+    L3["<b>L3 · component-owner agents: eagent</b><br/>an owner for each component and device · open source"]
+    L2["<b>L2 · development teams and audit</b><br/>agents that plan and code; an audit that grades their work"]
+    L1["<b>L1 · FVLLMP's services</b><br/>models, router, memory, embeddings, the federation"]
+    L0["<b>L0 · the machines</b><br/>hosts, GPUs, network, the node installer"]
+    L4 --- L3 --- L2 --- L1 --- L0
+    style L3 stroke-width:3px
+```
+
+FVLLMP is being open-sourced layer by layer, and eagent (L3) is the first published. eagent also runs without the
+layers below it: one machine and a local model server.
+
 ## In real use: TechUPGRADE
 
 eagent isn't a demo. In TechUPGRADE ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)), an
@@ -44,9 +60,24 @@ engineering project, it runs as the owner agent of real hardware and software: 1
 - **Component owners for software:** the **Scenario Manager**, the turbine controller's firmware, and the
   platform's digital twin of the turbine.
 
-Each instance answers from its component's documentation and live readings, watches them, and raises an alert with
-an analysis when something leaves its normal range. A software component's owner proposes improvements and new
-functionality; once its owner approves, a development team implements them.
+**How it runs.** The 19 instances run in the FVLLMP pilot's eagent cluster of two NVIDIA DGX Sparks, all of them
+today on one of the two machines, on local models only. Each instance has a person responsible for it, who reads its alerts and decides on its proposals.
+
+**What an owner does, day to day:**
+- **Answers** the engineers' questions from its component's documentation and current readings, and says which it
+  relied on.
+- **Watches** its readings: the monitor checks them without a model, and when one leaves its normal range it opens an
+  alert, and the model is asked once what is going on and what to do. The analysis goes with the alert.
+- **Consults** the owners of the components it depends on when a diagnosis crosses
+  component boundaries.
+- **Learns** its routine checks: once real outcomes have confirmed an answer, the same check is answered again without
+  the model, and anything abnormal goes back to the model.
+- **Proposes** maintenance, improvements and new functionality. Nothing acts until the responsible person approves;
+  a software component's approved proposal goes to a development team (FVLLMP's L2), which implements it, and the
+  audit grades the change.
+
+Try the same pattern on your machine: [examples/device-owner](examples/device-owner) runs a simulated pump, its
+owner's answers, and an alert with its analysis when the intake clogs.
 
 ## Your own chat assistant, in one command
 
@@ -334,6 +365,29 @@ The `/sandbox` page (editor, examples, recent runs) and `/ws/sandbox`, and
 `GET /api/v1/sandbox/examples`, `POST /api/v1/sandbox/examples/:id/run`;
 in Erlang `sandbox_manager:execute/4`. Limits: `sandbox.app.src`
 (defaults and maxima), per request up to the maxima.
+
+## Formal verification: eagent and erlang-lean4
+
+[erlang-lean4](https://github.com/quanterall/erlang-lean4) (Quanterall, Apache-2.0) is Lean 4 for Erlang/OTP
+systems. Its **lean-check** service checks Lean 4 proofs with Lean's kernel and Mathlib, over HTTP with a token.
+eagent uses it through the `formal_check` tool, so a model can prove a claim before it states it: a bound, a unit
+conversion, a safety rule over every state of an interlock.
+
+- **Two ways to ask:** the model gives a theorem with its proof, and Lean checks it; or it gives only the statement,
+  and lean-check searches for a proof itself (the usual tactics, `exact?` included), or for a counterexample.
+- **When Lean rejects a proof,** the verdict is *invalid*, with Lean's errors, the goals left open where the proof
+  failed, and hints on outdated syntax. It goes back to the model, which fixes the statement or the proof and checks
+  again, within its tool rounds. If its own proof is refused, lean-check also tries to prove the same statement
+  itself; a counterexample means the statement is false as written.
+- **When it can't be proved,** the model is told not to assert it, and never to call a step proved unless the
+  tool said *valid*. An unfinished proof (`sorry`) never counts, and forbidden commands (`#eval`, for example) are
+  refused before Lean runs them.
+- **What *valid* means:** Lean proved exactly that statement, from its standard axioms. It doesn't show that the
+  statement says what the model meant, so the model quotes the proved statement in its answer for a person to read.
+
+The tool is off until a node sets `LEAN_CHECK_URL` (and the token). [examples/formal-check](examples/formal-check)
+starts lean-check beside eagent and shows both: proofs checked without a model, and instances that prove their
+claims.
 
 ## NCM (local coarse-to-fine models)
 

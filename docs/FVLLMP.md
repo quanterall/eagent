@@ -22,7 +22,7 @@ Today the federation is a pilot of two owners' nodes. eagent runs on both of the
 
 ## The layers
 
-FVLLMP's stack has four layers. Each runs as its own Linux user and can be operated and audited on its own:
+FVLLMP is the physical layer, L0, and the software layers above it, as on [FVLLMP's website](https://fvllmp.quanterall.com). Each runs as its own Linux user and can be operated and audited on its own. The application being developed, L4, runs on top of them: the first was [TechUPGRADE](https://digitaltwin.quanterall.com).
 
 | layer | what it is | what eagent gets from it |
 |---|---|---|
@@ -30,6 +30,7 @@ FVLLMP's stack has four layers. Each runs as its own Linux user and can be opera
 | **L1** | **FVLLMP itself:** the models, the router (pearl), memory, embeddings, the federation | models through one router with per-client tokens; embeddings for its documents; a second node's capacity; Lean proofs on another node |
 | **L2** | **development teams and an independent audit:** agents that plan, code and review, and a quality gate that grades their work | someone to build what an owner agent proposes, once its owner approves |
 | **L3** | **component owner agents:** one agent per software component, device or plant component, which knows it, watches it and proposes what it needs | **this is eagent** |
+| **L4** | **the application being developed:** the system the layers below develop and run | the components and devices eagent's instances own: in TechUPGRADE, the reactor, the wind turbine and the platform's software |
 
 eagent belongs to **L3:** each instance is the owner agent of one component or device. It also serves L2, as the
 coding agent of its development teams. See [HISTORY.md](HISTORY.md).

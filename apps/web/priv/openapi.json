@@ -3489,7 +3489,22 @@
      "503": {
       "$ref": "#/components/responses/Error"
      }
-    }
+    },
+    "description": "In a cluster each node learns from its own instances' runs, in its own store. The counts are the cluster's, summed; nodes has each node's own.",
+    "parameters": [
+     {
+      "name": "scope",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "node"
+       ]
+      },
+      "description": "node: this node only. Without it, the whole cluster."
+     }
+    ]
    },
    "post": {
     "summary": "Run a learn cycle now",
@@ -3523,7 +3538,22 @@
      "503": {
       "$ref": "#/components/responses/Error"
      }
-    }
+    },
+    "description": "Runs a learn cycle on every node of the cluster at once; the counts are summed, duration_ms is the longest.",
+    "parameters": [
+     {
+      "name": "scope",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "node"
+       ]
+      },
+      "description": "node: this node only. Without it, the whole cluster."
+     }
+    ]
    }
   },
   "/api/v1/learning/report": {
