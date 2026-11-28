@@ -1,0 +1,45 @@
+# eagent CI on GitHub: on every push and pull request.
+#   check    the UTF-8 check, the examples, warnings as errors, xref, eunit
+#            and Common Test, and the node starts and serves (make ci)
+#   image    the Docker image builds; the sandbox's isolation tests pass in it
+#            with eagent's seccomp profile; the admin pages pass their browser
+#            tests against a node from it
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          rebar3-version: "3.27"
+      - name: make ci
+        run: make ci
+
+  image:
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: eagent-ci:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          rebar3-version: "3.27"
+      # Ubuntu 24.04 lets unprivileged processes make user namespaces only with
+      # an AppArmor profile; the sandbox makes them for every code run
+      - name: allow user namespaces for the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: build the image and run the sandbox's tests in it
+        run: make test-sandbox IMAGE=$IMAGE
+      - name: the admin pages in a browser
+        run: ci/browser/test.sh $IMAGE

@@ -1,0 +1,31 @@
+## Node name — override with RELEASE_NODE env var if running distributed
+-name agents@127.0.0.1
+
+## Cookie — read from RELEASE_COOKIE env var at startup.
+## rebar3 relx performs ${RELEASE_COOKIE} substitution when
+## extended_start_script is enabled.  Never hard-code a value here.
+-setcookie ${RELEASE_COOKIE}
+
+## Keep Erlang distribution (and the epmd it starts) on loopback: anyone who
+## reaches the distribution port with the cookie gets a full remote shell.
+-kernel inet_dist_use_interface {127,0,0,1}
+-env ERL_EPMD_ADDRESS 127.0.0.1
+
+## Async threads for I/O
++A 64
+
+## Allow large binaries / atoms
++t 1048576
++e 1048576
+
+## Increase process limit (agents spawn many processes)
++P 1048576
+
+## Enable heartbeat (uncomment for production)
+## -heart
+
+## Kernel poll for better I/O perf
++K true
+
+## Increase port limit
++Q 65536

@@ -1,0 +1,32 @@
+{application, ncm, [
+    {description, "Next-Concept Modeling for eagent: coarse-to-fine text generators in Python/PyTorch behind a port (see NOTICE)"},
+    {vsn, "0.1.0"},
+    {registered, [ncm_sup, ncm_server]},
+    {mod, {ncm_app, []}},
+    {applications, [kernel, stdlib, jsx]},
+    {env, [
+        %% The worker's Python (a venv with torch; the image has one).
+        %% NCM_PYTHON overrides. NCM_DEVICE (cpu | cuda), NCM_THREADS,
+        %% NCM_MAX_LOADED (models kept in memory), NCM_CACHE (checkpoints;
+        %% default <AGENTS_DATA_DIR>/ncm) too.
+        {python, "/opt/ncm/venv/bin/python"},
+        {device, "cpu"},
+        {threads, 8},
+        {max_loaded, 1},                  %% ~2.7 GB per loaded model
+        %% The worker stops after this long unused (frees its memory).
+        {idle_ms, 900000},
+        {generate_timeout_ms, 300000},
+        {load_timeout_ms, 1800000},       %% includes the first download
+        {tasks, #{
+            translate_de_en => #{
+                repo => "hazyresearch/ncm-checkpoints", path => "wmt14",
+                title => <<"German to English">>,
+                description => <<"Translates German sentences to English (WMT14). Longer text is translated sentence by sentence.">>,
+                input => <<"German text">>, experimental => false}
+            %% summarize (XSum) was removed: trained on BBC news, it invented
+            %% details on other text. The GPU is not free for larger models
+            %% (vLLM holds 90 % of the shared memory), so NCM stays on the CPU.
+        }}
+    ]},
+    {licenses, ["Apache-2.0"]}
+]}.

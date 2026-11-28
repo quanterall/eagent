@@ -1,0 +1,44 @@
+/* NCM page — on top of fvllmp-dashboard.css (dark only, like /eagents) */
+.fvd .status-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; }
+.fvd .dim { color: var(--text-dim); font-weight: normal; }
+.fvd .small { font-size: .8rem; }
+.fvd .right { margin-left: auto; }
+
+.fvd .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+@media (max-width: 900px) { .fvd .layout { grid-template-columns: minmax(0, 1fr); } }
+.fvd .layout .card { margin: 0; min-width: 0; }
+
+.fvd .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.fvd .toolbar label { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: .85rem; }
+.fvd .toolbar button { margin-left: auto; min-width: 96px; }
+.fvd #input { width: 100%; min-height: 220px; resize: vertical; font-size: .9rem; line-height: 1.45; }
+
+.fvd .out-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.fvd .out-head h2 { margin: 0; }
+.fvd .final {
+  min-height: 48px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--code-bg); font-size: 1rem; line-height: 1.5; white-space: pre-wrap;
+}
+.fvd .levels-head { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; }
+.fvd .levels-head h3 { margin: 0; font-size: .9rem; }
+.fvd .levels-head button { margin-left: auto; padding: 2px 10px; font-size: .8rem; }
+.fvd .levels { margin: 0; padding-left: 0; list-style: none; counter-reset: lv; }
+.fvd .levels li {
+  display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: baseline;
+  padding: 3px 0; border-bottom: 1px solid var(--border); font-size: .85rem;
+  transition: opacity .25s;
+}
+.fvd .levels li .lv { color: var(--text-faint); font-family: var(--mono); font-size: .75rem; }
+.fvd .levels li .tx { white-space: pre-wrap; word-break: break-word; }
+.fvd .levels li .tx:empty::after { content: "(nothing yet)"; color: var(--text-faint); }
+.fvd .levels li.hidden { opacity: .15; }
+.fvd .levels li.last .tx { color: var(--text); font-weight: 600; }
+.fvd .levels li .tx { color: var(--text-dim); }
+
+.fvd .about ul { margin: 0; padding-left: 18px; color: var(--text-dim); font-size: .85rem; line-height: 1.6; }
+
+/* the pages' shared navigation */
+.fvd .topnav { display: flex; gap: 16px; margin: 0 0 10px; font-size: .85rem; }
+.fvd .topnav a { color: var(--text-dim); text-decoration: none; }
+.fvd .topnav a[aria-current="page"] { color: var(--text); font-weight: 600; }
+.fvd .topnav a:hover { color: var(--accent); }

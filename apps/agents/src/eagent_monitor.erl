@@ -1,0 +1,429 @@
+%% eagent_monitor.erl
+%% Proactive monitoring: every instance watches its own target on a
+%% schedule and calls the model only when something is wrong.
+%%
+%% A check cycle per instance, every monitor.every_minutes:
+%%   metrics   each profile metric with a normal range (min / max) is
+%%             summarised over the last monitor.window_minutes
+%%             (device_metrics); the last value outside the range is
+%%             abnormal. No model, works before anything is learned.
+%%   checks    monitor.checks, routine requests ("pressure now?"), run through
+%%             the pipeline in monitor mode (eagent_chat): answered from a
+%%             trusted procedure without the model, skipped while not learned
+%%             yet; a replay that finds something abnormal escalates to the
+%%             model, and its answer is the analysis. A check with nothing
+%%             learned (or only a retired procedure) is put to the model once,
+%%             at most hourly, as requester "monitor:check": that run is
+%%             learned like any request and trusted once its outcome scores,
+%%             so the check then runs without the model.
+%% An abnormal result opens an alert (one per instance and check); a normal
+%% one later resolves it. No data or not learned yet changes nothing. When a
+%% metric alert opens, the instance's model is asked once what is going on
+%% and what to do (monitor.analyze, default true), at most once per check per
+%% monitor.cooldown_minutes. Alerts go out on MQTT
+%% (eagent/alerts/<instance>) when the bridge runs, and are listed by
+%% alerts/1 (dashboard, GET /api/eagents/alerts).
+%%
+%% Profile setting `monitor` (device_profiles validates it), all optional:
+%%   enabled (default: true when a metric has a range), every_minutes (5),
+%%   window_minutes (10), checks ([]), analyze (true), cooldown_minutes (60).
+%%
+%% Alerts are kept in ETS and snapshotted to AGENTS_STATS_DIR
+%% (eagent_alerts.ets), resolved ones for 30 days.
+-module(eagent_monitor).
+-behaviour(gen_server).
+
+-export([start_link/0, check_now/1, alerts/1, ack/2, status/1, settings/1, forget/1, raise/3, clear/2]).
+-export([metric_state/2, transitions/3]).   %% pure, for tests
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
+
+-define(TAB, eagent_alerts).                %% {AlertId, Alert}
+-define(TICK_MS, 30_000).
+-define(SNAPSHOT_MS, 60_000).
+-define(KEEP_RESOLVED_MS, 30 * 86_400_000).
+-define(REQUESTER, <<"monitor">>).
+-define(TEACH, eagent_monitor_teach).       %% {{Instance, Check}, LastAskedMs}
+-define(TEACH_EVERY_MS, 3_600_000).
+
+%% -- API ----------------------------------------------------------------------
+
+start_link() ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
+
+%% Run one cycle for an instance now, in the caller; returns its results.
+-spec check_now(binary()) -> {ok, [map()]} | {error, term()}.
+check_now(Id) ->
+    case catch device_profiles:get_profile(Id) of
+        {ok, P} -> {ok, cycle(P)};
+        _ -> {error, not_found}
+    end.
+
+%% Opts: status => open | all (default open), instance => Id | {prefix, P}.
+-spec alerts(map()) -> [map()].
+alerts(Opts) ->
+    Status = maps:get(status, Opts, open),
+    Inst = maps:get(instance, Opts, all),
+    All = [A || {_, A} <- ets:tab2list(?TAB),
+                eagent_scope:match(Inst, maps:get(instance, A)),
+                Status =:= all orelse maps:get(status, A) =/= <<"resolved">>],
+    lists:sort(fun(A, B) -> maps:get(opened_at, A) >= maps:get(opened_at, B) end, All).
+
+%% A person has seen it (it stays open until the value is normal again).
+-spec ack(binary(), binary() | null) -> {ok, map()} | {error, not_found}.
+ack(AlertId, By) ->
+    gen_server:call(?MODULE, {ack, AlertId, By}).
+
+%% An instance is gone: its open alerts resolve, its last results go.
+-spec forget(binary()) -> ok.
+forget(Inst) ->
+    gen_server:call(?MODULE, {forget, Inst}).
+
+%% Last results per instance: #{Id => #{checked_at, next_at, results}}.
+-spec status(binary() | all) -> map().
+status(Inst) ->
+    gen_server:call(?MODULE, {status, Inst}).
+
+%% A profile's monitor settings with defaults filled in.
+-spec settings(map()) -> map().
+settings(P) ->
+    M = case maps:get(<<"monitor">>, P, #{}) of X when is_map(X) -> X; _ -> #{} end,
+    Ranged = [x || Mt <- maps:get(<<"metrics">>, P, []),
+                   maps:is_key(<<"min">>, Mt) orelse maps:is_key(<<"max">>, Mt)],
+    Checks = maps:get(<<"checks">>, M, []),
+    #{enabled => maps:get(<<"enabled">>, M, Ranged =/= [] orelse Checks =/= []),
+      every_ms => maps:get(<<"every_minutes">>, M, 5) * 60_000,
+      window_ms => maps:get(<<"window_minutes">>, M, 10) * 60_000,
+      checks => Checks,
+      analyze => maps:get(<<"analyze">>, M, true),
+      cooldown_ms => maps:get(<<"cooldown_minutes">>, M, 60) * 60_000}.
+
+%% -- Pure helpers -------------------------------------------------------------
+
+%% State of one ranged metric from its window summary.
+-spec metric_state(map(), {ok, map()} | {error, term()}) -> map().
+metric_state(#{<<"name">> := Name} = M, Summary) ->
+    Lo = maps:get(<<"min">>, M, undefined),
+    Hi = maps:get(<<"max">>, M, undefined),
+    Base = #{key => <<"metric:", Name/binary>>, kind => metric, metric => Name,
+             unit => maps:get(<<"unit">>, M, null),
+             min => null_if(Lo), max => null_if(Hi)},
+    case Summary of
+        {ok, #{last := Last} = S} ->
+            Out = (is_number(Lo) andalso Last < Lo) orelse (is_number(Hi) andalso Last > Hi),
+            Base#{state => case Out of true -> abnormal; false -> ok end, value => Last,
+                  window => maps:with([min, max, mean, count], S)};
+        _ ->
+            Base#{state => no_data, value => null}
+    end.
+
+%% What a cycle's results do to the open alerts of an instance:
+%% {ToOpen :: [Result], ToResolve :: [AlertId]}.
+-spec transitions(binary(), [map()], [map()]) -> {[map()], [binary()]}.
+transitions(Inst, Results, Open) ->
+    OpenBy = maps:from_list([{maps:get(key, A), A} || A <- Open, maps:get(instance, A) =:= Inst]),
+    ToOpen = [R || #{state := abnormal, key := K} = R <- Results, not maps:is_key(K, OpenBy)],
+    ToResolve = [maps:get(id, maps:get(K, OpenBy)) || #{state := ok, key := K} <- Results, maps:is_key(K, OpenBy)],
+    {ToOpen, ToResolve}.
+
+%% -- gen_server ---------------------------------------------------------------
+
+init([]) ->
+    process_flag(trap_exit, true),
+    Dir = ets_snapshot:usable_dir(eagent_stats:dir()),
+    _ = ets_snapshot:restore(?TAB, Dir, fun() ->
+            ets:new(?TAB, [named_table, set, protected, {read_concurrency, true}]) end),
+    ets:new(?TEACH, [named_table, set, public]),
+    erlang:send_after(?TICK_MS, self(), tick),
+    erlang:send_after(?SNAPSHOT_MS, self(), snapshot),
+    {ok, #{dir => Dir, status => #{}, running => #{}, last_analysis => #{}}}.
+
+handle_call({results, Id, Results, Settings}, _From, #{status := St} = S) ->
+    Now = now_ms(),
+    Open = [A || {_, A} <- ets:tab2list(?TAB), maps:get(status, A) =/= <<"resolved">>],
+    {ToOpen, ToResolve} = transitions(Id, Results, Open),
+    New = [open_alert(Id, R, Now) || R <- ToOpen],
+    [resolve(AId, Now) || AId <- ToResolve],
+    %% which new alerts get a model analysis (metric alerts, cooldown passed)
+    {Analyze, LA} = lists:foldl(fun(#{id := AId, key := K, kind := metric}, {Acc, L}) ->
+                            case maps:get(analyze, Settings) andalso
+                                 Now - maps:get({Id, K}, L, 0) >= maps:get(cooldown_ms, Settings) of
+                                true  -> {[AId | Acc], L#{{Id, K} => Now}};
+                                false -> {Acc, L}
+                            end;
+                         (_, Acc) -> Acc
+                      end, {[], maps:get(last_analysis, S)}, New),
+    Status = #{checked_at => Now, next_at => Now + maps:get(every_ms, Settings), results => Results},
+    %% opened or resolved alerts are saved now, not at the next snapshot
+    _ = case New =/= [] orelse ToResolve =/= [] of
+        true -> save(maps:get(dir, S));
+        false -> ok
+    end,
+    {reply, {ok, New, Analyze}, S#{status := St#{Id => Status}, last_analysis := LA}};
+handle_call({ack, AlertId, By}, _From, S) ->
+    case ets:lookup(?TAB, AlertId) of
+        [{_, A}] ->
+            A1 = A#{acked_at => now_ms(), acked_by => By,
+                    status => case maps:get(status, A) of <<"open">> -> <<"acknowledged">>; X -> X end},
+            ets:insert(?TAB, {AlertId, A1}),
+            publish(maps:get(instance, A1), A1#{event => acknowledged}),
+            {reply, {ok, A1}, S};
+        [] ->
+            {reply, {error, not_found}, S}
+    end;
+handle_call({forget, Inst}, _From, #{status := St} = S) ->
+    Now = now_ms(),
+    [resolve(AId, Now) || {AId, #{instance := I, status := Status}} <- ets:tab2list(?TAB),
+                          I =:= Inst, Status =/= <<"resolved">>],
+    save(maps:get(dir, S)),
+    {reply, ok, S#{status := maps:remove(Inst, St)}};
+handle_call({status, all}, _From, #{status := St} = S) ->
+    {reply, St, S};
+handle_call({status, Id}, _From, #{status := St} = S) ->
+    {reply, maps:with([Id], St), S};
+handle_call({raise, Inst, Key, Fields}, _From, S) ->
+    Open = [A || {_, #{instance := I, key := K, status := St} = A} <- ets:tab2list(?TAB),
+                 I =:= Inst, K =:= Key, St =/= <<"resolved">>],
+    case Open of
+        [A | _] -> {reply, {ok, A}, S};
+        [] ->
+            A = open_alert(Inst, Fields#{key => Key}, now_ms()),
+            save(maps:get(dir, S)),
+            {reply, {ok, A}, S}
+    end;
+handle_call({clear, Inst, Key}, _From, S) ->
+    Ids = [Id || {Id, #{instance := I, key := K, status := St}} <- ets:tab2list(?TAB),
+                 I =:= Inst, K =:= Key, St =/= <<"resolved">>],
+    [resolve(Id, now_ms()) || Id <- Ids],
+    Ids =/= [] andalso save(maps:get(dir, S)),
+    {reply, ok, S};
+handle_call(_Req, _From, S) ->
+    {reply, {error, unknown_request}, S}.
+
+handle_cast({analysis, AlertId, Fields}, S) ->
+    case ets:lookup(?TAB, AlertId) of
+        [{_, A}] ->
+            A1 = maps:merge(A, Fields),
+            ets:insert(?TAB, {AlertId, A1}),
+            %% a finished analysis is saved and announced at once
+            _ = case maps:get(analysis_status, Fields, null) of
+                St when St =:= <<"done">>; St =:= <<"failed">> ->
+                    save(maps:get(dir, S)),
+                    publish(maps:get(instance, A1), A1#{event => analysed});
+                _ -> ok
+            end;
+        [] -> ok
+    end,
+    {noreply, S};
+handle_cast(_Msg, S) ->
+    {noreply, S}.
+
+handle_info(tick, #{running := R, status := St} = S) ->
+    Now = now_ms(),
+    Due = [P || P <- profiles(), #{<<"id">> := Id} <- [P],
+                not maps:is_key(Id, R),
+                maps:get(enabled, settings(P)),
+                Now >= maps:get(next_at, maps:get(Id, St, #{}), 0)],
+    Started = maps:from_list([{Id, spawn_link(fun() -> cycle(P) end)} || #{<<"id">> := Id} = P <- Due]),
+    erlang:send_after(?TICK_MS, self(), tick),
+    {noreply, S#{running := maps:merge(R, Started)}};
+handle_info({'EXIT', Pid, Reason}, #{running := R} = S) ->
+    case [Id || {Id, P} <- maps:to_list(R), P =:= Pid] of
+        [Id] ->
+            Reason =:= normal orelse logger:warning("[eagent_monitor] check of ~s failed: ~p", [Id, Reason]),
+            {noreply, S#{running := maps:remove(Id, R)}};
+        [] ->
+            {noreply, S}
+    end;
+handle_info(snapshot, #{dir := Dir} = S) ->
+    Cut = now_ms() - ?KEEP_RESOLVED_MS,
+    [ets:delete(?TAB, Id) || {Id, #{status := <<"resolved">>, resolved_at := T}} <- ets:tab2list(?TAB), T < Cut],
+    save(Dir),
+    erlang:send_after(?SNAPSHOT_MS, self(), snapshot),
+    {noreply, S};
+handle_info(_Info, S) ->
+    {noreply, S}.
+
+terminate(_Reason, #{dir := Dir}) -> save(Dir).
+code_change(_OldVsn, S, _Extra) -> {ok, S}.
+
+%% -- The cycle (runs outside the server) --------------------------------------
+
+cycle(#{<<"id">> := Id} = P) ->
+    Settings = settings(P),
+    Window = maps:get(window_ms, Settings),
+    Metrics = [metric_state(M, catch device_metrics:summary(Id, maps:get(<<"name">>, M), #{window_ms => Window}))
+               || M <- maps:get(<<"metrics">>, P, []),
+                  maps:is_key(<<"min">>, M) orelse maps:is_key(<<"max">>, M)],
+    Checks = [routine_check(Id, Msg) || Msg <- maps:get(checks, Settings), is_binary(Msg)],
+    Results = Metrics ++ Checks,
+    case catch gen_server:call(?MODULE, {results, Id, Results, Settings}, 30_000) of
+        {ok, _New, []} -> ok;
+        {ok, _New, Analyze} -> analyse(P, Analyze, Window);   %% one analysis for all of them
+        _ -> ok
+    end,
+    Results.
+
+routine_check(Id, Msg) ->
+    Key = <<"check:", Msg/binary>>,
+    Base = #{key => Key, kind => check, check => Msg},
+    case catch eagent_chat:chat(Id, Msg, #{mode => monitor, requester => ?REQUESTER}) of
+        {ok, #{path := skipped, why := Why}} ->
+            Base#{state => not_learned, detail => teach(Id, Msg, Why)};
+        {ok, #{path := fast, reply := Reply} = R} ->
+            Base#{state => ok, detail => clip(Reply), procedure => maps:get(procedure, R, null),
+                  run_id => maps:get(run_id, R, null)};
+        {ok, #{path := deep, reply := Reply, escalated := Why} = R} when Why =/= null ->
+            %% the replay found something abnormal: the model's answer is the analysis
+            Base#{state => abnormal, detail => Why, analysis => Reply, run_id => maps:get(run_id, R, null)};
+        {ok, #{path := deep, reply := Reply}} ->
+            Base#{state => ok, detail => clip(Reply)};
+        Other ->
+            Base#{state => error, detail => fmt(Other)}
+    end.
+
+%% Nothing to replay for a routine check: the model is asked it (at most
+%% hourly), in its own process, so the answer can become its procedure. A
+%% procedure learned but not trusted yet is waited for.
+teach(Id, Msg, Why) ->
+    Teachable = Why =:= <<"no_procedure">> orelse binary:match(Why, <<"retired">>) =/= nomatch,
+    Now = now_ms(),
+    Due = case catch ets:lookup(?TEACH, {Id, Msg}) of
+        [{_, At}] -> Now - At >= ?TEACH_EVERY_MS;
+        [] -> true;
+        _ -> false                                    %% no table: not running
+    end,
+    case Teachable andalso Due of
+        true ->
+            ets:insert(?TEACH, {{Id, Msg}, Now}),
+            _ = spawn(fun() -> catch eagent_chat:chat(Id, Msg, #{requester => <<"monitor:check">>}) end),
+            <<Why/binary, "; the model was asked, to learn it">>;
+        false -> Why
+    end.
+
+%% New metric alerts of one check: ask the instance's model once about all
+%% of them (they are usually one incident), with its dependencies' state.
+analyse(#{<<"id">> := Id} = P, AlertIds, Window) ->
+    Alerts = [A || AId <- AlertIds, {_, #{metric := _} = A} <- ets:lookup(?TAB, AId)],
+    case Alerts of
+        [] -> ok;
+        _ ->
+            Deps = dependencies(P),
+            Running = #{analysis_status => <<"running">>, dependencies => Deps},
+            [gen_server:cast(?MODULE, {analysis, AId, Running}) || #{id := AId} <- Alerts],
+            Msg = <<(analysis_request(P, Alerts, Window))/binary,
+                    (catch_bin(fun() -> eagent_owners:context(P) end))/binary>>,
+            Fields = case catch eagent_chat:chat(Id, Msg, #{mode => deep, requester => ?REQUESTER}) of
+                {ok, #{reply := Reply} = R} ->
+                    #{analysis => Reply, analysis_status => <<"done">>, run_id => maps:get(run_id, R, null)};
+                Other ->
+                    logger:warning("[eagent_monitor] analysis of ~s failed: ~0p", [Id, Other]),
+                    #{analysis_status => <<"failed">>}
+            end,
+            [gen_server:cast(?MODULE, {analysis, AId, Fields}) || #{id := AId} <- Alerts],
+            ok
+    end.
+
+analysis_request(P, Alerts, Window) ->
+    Lines = [alert_line(A, Window) || A <- Alerts],
+    iolist_to_binary([<<"Monitoring alert for ">>, maps:get(<<"name">>, P), <<":">>, Lines,
+                      <<"\nFind out what is going on, using the documentation and the metrics, and say "
+                        "what should be done. Do not change anything on the target.">>]).
+
+alert_line(#{metric := M, value := V} = A, Window) ->
+    Unit = case maps:get(unit, A, null) of null -> <<>>; U -> <<" ", U/binary>> end,
+    Range = case {maps:get(min, A, null), maps:get(max, A, null)} of
+        {null, Hi} -> [<<"at most ">>, num(Hi)];
+        {Lo, null} -> [<<"at least ">>, num(Lo)];
+        {Lo, Hi}   -> [num(Lo), <<" to ">>, num(Hi)]
+    end,
+    Stats = case maps:get(window, A, #{}) of
+        #{min := Mn, mean := Me, max := Mx, count := N} ->
+            [<<" Over the last ">>, integer_to_binary(Window div 60_000), <<" minutes: min ">>, num(Mn),
+             <<", mean ">>, num(Me), <<", max ">>, num(Mx), <<" (">>, integer_to_binary(N), <<" samples).">>];
+        _ -> []
+    end,
+    [<<"\n- ">>, M, <<" is ">>, num(V), Unit, <<", outside its normal range (">>, Range, Unit, <<").">>, Stats].
+
+%% An alert of another part of eagent (eagent_golden: answers that got
+%% worse), kept until clear/2: one open alert per instance and Key. Fields
+%% as for open_alert/3 (kind, detail, ...).
+-spec raise(binary(), binary(), map()) -> {ok, map()} | {error, term()}.
+raise(Inst, Key, Fields) ->
+    case catch gen_server:call(?MODULE, {raise, Inst, Key, Fields}) of
+        {ok, A} -> {ok, A};
+        Other -> {error, Other}
+    end.
+
+-spec clear(binary(), binary()) -> ok.
+clear(Inst, Key) ->
+    _ = catch gen_server:call(?MODULE, {clear, Inst, Key}),
+    ok.
+
+%% -- Internal -----------------------------------------------------------------
+
+open_alert(Inst, R, Now) ->
+    Id = <<"alert_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
+    A = (maps:with([key, kind, metric, check, unit, min, max, value, window, detail, analysis, run_id], R))#{
+        id => Id, instance => Inst, status => <<"open">>, opened_at => Now,
+        analysis_status => case maps:is_key(analysis, R) of true -> <<"done">>; false -> null end},
+    ets:insert(?TAB, {Id, A}),
+    logger:notice("[eagent_monitor] alert ~s opened for ~s: ~s", [Id, Inst, maps:get(key, A)]),
+    publish(Inst, A#{event => opened}),
+    A.
+
+resolve(AId, Now) ->
+    case ets:lookup(?TAB, AId) of
+        [{_, #{instance := Inst} = A}] ->
+            A1 = A#{status => <<"resolved">>, resolved_at => Now},
+            ets:insert(?TAB, {AId, A1}),
+            logger:notice("[eagent_monitor] alert ~s resolved for ~s", [AId, Inst]),
+            publish(Inst, A1#{event => resolved});
+        [] -> ok
+    end.
+
+%% On MQTT when the bridge runs (eagent/alerts/<instance>, QoS 1).
+publish(Inst, #{event := Ev} = Alert) ->
+    eagent_events:emit(<<"alert.", (atom_to_binary(Ev))/binary>>, Inst, maps:remove(event, Alert)),
+    case whereis(mqtt_client) of
+        undefined -> ok;
+        _ -> catch mqtt_client:publish(<<"eagent/alerts/", Inst/binary>>, jsx:encode(Alert), 1)
+    end,
+    ok.
+
+profiles() ->
+    [P || #{<<"id">> := Id} <- catch_list(fun device_profiles:list_profiles/0),
+          {ok, P} <- [catch device_profiles:get_profile(Id)]].
+
+save(undefined) -> ok;
+save(Dir) ->
+    case ets_snapshot:save([?TAB], Dir) of
+        ok -> ok;
+        Err -> logger:warning("[eagent_monitor] snapshot to ~s failed: ~p", [Dir, Err])
+    end.
+
+catch_list(F) -> try F() of L when is_list(L) -> L; _ -> [] catch _:_ -> [] end.
+catch_bin(F) -> try F() of B when is_binary(B) -> B; _ -> <<>> catch _:_ -> <<>> end.
+
+%% The instances P depends on, with their health when the alert opened.
+dependencies(P) ->
+    [#{id => D, state => maps:get(state, H), abnormal => maps:get(abnormal, H)}
+     || D <- maps:get(<<"depends_on">>, P, []),
+        H <- [try eagent_owners:health(D) catch _:_ -> #{state => unknown, abnormal => []} end]].
+
+null_if(undefined) -> null;
+null_if(V) -> V.
+
+num(N) when is_integer(N) -> integer_to_binary(N);
+num(N) when is_float(N) -> float_to_binary(N, [{decimals, 3}, compact]);
+num(Other) -> iolist_to_binary(io_lib:format("~p", [Other])).
+
+clip(null) -> null;
+clip(B) when is_binary(B) ->
+    case string:length(B) =< 300 of
+        true -> B;
+        false -> <<(unicode:characters_to_binary(string:slice(B, 0, 300)))/binary, "…"/utf8>>
+    end.
+
+fmt(T) -> iolist_to_binary(io_lib:format("~0p", [T])).
+
+now_ms() -> erlang:system_time(millisecond).

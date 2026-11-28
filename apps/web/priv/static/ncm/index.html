@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eagent NCM</title>
+<link rel="stylesheet" href="/eagents/fvllmp-dashboard.css">
+<link rel="stylesheet" href="/ncm/ncm.css">
+</head>
+<body class="fvd">
+<div class="container">
+  <nav class="topnav"><a href="/eagents">Dashboard</a><a href="/examples">Examples</a><a href="/sandbox">Sandbox</a><a href="/ncm" aria-current="page">NCM</a></nav>
+  <header>
+    <h1>Next-concept models</h1>
+    <p class="subtitle">Small local text generators (NCM) that write coarse to fine: each level of codes is predicted in parallel, one model pass per level, then decoded to text. They run in Python/PyTorch behind an Erlang port, on this machine's CPU, with no LLM call.</p>
+  </header>
+
+  <div class="status-bar">
+    <span class="pill" id="w-status">…</span>
+    <span class="dim" id="w-detail"></span>
+  </div>
+  <p class="error" id="error" hidden></p>
+
+  <div class="layout">
+    <section class="card">
+      <div class="toolbar">
+        <label>Task <select id="task"></select></label>
+        <label>Example <select id="example"></select></label>
+        <button id="run">Generate</button>
+      </div>
+      <p class="dim small" id="task-desc"></p>
+      <textarea id="input" spellcheck="false" aria-label="Input text"></textarea>
+      <p class="dim small" id="first-note" hidden>The first run of a task loads its model; the very first also downloads it (about 1 GB), which takes minutes. Later runs take about a second.</p>
+    </section>
+
+    <section class="card">
+      <div class="out-head">
+        <h2>Output</h2>
+        <span class="pill" id="out-status">idle</span>
+        <span class="dim mono right" id="out-meta"></span>
+      </div>
+      <div id="final" class="final"></div>
+      <div class="levels-head">
+        <h3>Coarse to fine <span class="dim">what each level of codes decodes to</span></h3>
+        <button id="replay" disabled>Replay</button>
+      </div>
+      <ol id="levels" class="levels"></ol>
+    </section>
+  </div>
+
+  <section class="card about">
+    <h2>About</h2>
+    <ul>
+      <li><b>German to English</b> (WMT14) translates well; instances can use it as the <span class="mono">translate_de_en</span> tool.</li>
+      <li><b>One-line summary</b> (XSum) is experimental: trained on BBC news, it invents details on other text.</li>
+      <li>Models: <a href="https://github.com/HazyResearch/ncm">HazyResearch/ncm</a> (MIT), checkpoints from Hugging Face, loaded as weights only. The worker stops after 15 minutes unused and frees its memory.</li>
+    </ul>
+  </section>
+</div>
+<script src="/ncm/ncm.js"></script>
+</body>
+</html>

@@ -1,0 +1,504 @@
+# eagent
+
+Adaptive agents that learn over time, one instance per target: a device, a software component, a component of a
+plant, or a person. Each instance knows its target's documentation and history, collects its metrics, watches it on
+its own, and raises an alert with an analysis when something is abnormal. It answers routine requests from
+procedures it learned, without a model, and uses a local model only for what needs thinking.
+
+eagent is one Erlang/OTP node and one rebar3 project. It runs entirely on your own hardware.
+
+**What it's used for:**
+- **owner agents** for devices and software components: monitoring, diagnoses, maintenance and improvement
+  proposals, with people approving what acts;
+- **a coding agent** on a local model, with a sandbox, coding tools and Lean 4 proofs. On our local comparison it
+  passed 18 of 24 Erlang tasks, against Claude Code's 15 and Hermes' 18 on the same model:
+  [docs/BENCHMARK.md](docs/BENCHMARK.md);
+- and, as a courtesy for anyone trying it, **a small private chat assistant** in one command (below).
+
+**The main interface is a command prompt,** `eagent`, integrated with byobu: ask an instance in plain text, and
+use commands for everything else (below). The web pages (the admin dashboard, the chat) are there beside it.
+
+**One cluster over all your machines.** eagent runs as an Erlang cluster and uses the resources of every node in it:
+model calls go to the node with the most free model capacity, a new instance is placed on the node with the most
+room, and any node answers any request.
+
+**How it got here,** from a device's owner agent to a coding agent: [docs/HISTORY.md](docs/HISTORY.md).
+
+**eagent and FVLLMP.** eagent was developed on the infrastructure of the FVLLMP federation, a local AI stack whose
+independent nodes share capacity without a central point. eagent is FVLLMP's layer 3 (L3): the owner agents of
+components and devices. It runs on its own, but **its full potential needs an FVLLMP node:** at least L0 (the
+machines) and L1 (FVLLMP: models, router, memory, federation), plus L2 (development teams and audit) to automate the
+development process. What each layer gives eagent: [docs/FVLLMP.md](docs/FVLLMP.md). FVLLMP's website:
+[fvllmp.quanterall.com](https://fvllmp.quanterall.com).
+
+## In real use: TechUPGRADE
+
+eagent isn't a demo. In TechUPGRADE ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)), an
+engineering project, it runs as the owner agent of real hardware and software: 19 instances, each with its documentation, its metrics and the engineer or manager responsible for it.
+
+- **Device owners for the reactor and the reactor room** (Theta 5 kW): reactors R-101 and R-201, condenser C-501,
+  evaporator E-401, vacuum pump P-301, and evacuation valves XV-307 and XV-308.
+- **Owners of a wind turbine's hardware** (VAWT-5): the rotor, the drivetrain, the tower and foundation, the power
+  electronics, the controller board and sensors, and the generator and battery it buys in.
+- **Owners of other process equipment:** an autoclave for curing composites, and a solar refrigerator.
+- **Component owners for software:** the **Scenario Manager**, the turbine controller's firmware, and the
+  platform's digital twin of the turbine.
+
+Each instance answers from its component's documentation and live readings, watches them, and raises an alert with
+an analysis when something leaves its normal range. A software component's owner proposes improvements and new
+functionality; once its owner approves, a development team implements them.
+
+## Your own chat assistant, in one command
+
+eagent can run as a small, private ChatGPT-like service on your own computer: a chat page, your own documents to
+ask about, and a model that runs locally. Nothing leaves your computer.
+
+This chat is a courtesy for anyone who downloads eagent and wants to try it: the quickest way to see it work. It isn't
+what eagent is for, and we don't use it ourselves; the owner agents and the coding agent are eagent's purpose
+(see [docs/HISTORY.md](docs/HISTORY.md)).
+
+```sh
+git clone <this repository> eagent && cd eagent
+docker compose up -d          # the first start downloads two small models, about 2.2 GB
+```
+
+Then open **http://localhost:8080**.
+
+- **The chat:** conversations kept in your browser, answers in Markdown, an empty chat suggests questions to try.
+- **Your documents:** add text or Markdown files in the sidebar, and the assistant answers from them, saying which
+  document it used. They are searched by their words and their meaning.
+- **It calculates and checks:** arithmetic with an exact calculator, and code it runs in its sandbox, with no
+  network and no access to your files.
+- **The model:** Qwen2.5-3B on the CPU by default. It's small: for better answers, use a bigger model or one you
+  already run (Ollama, vLLM, LM Studio, any OpenAI-compatible server), set in `.env`; see `.env.example`.
+- **Private by default:** eagent listens on `127.0.0.1` only. The chat itself is the read-only part of eagent:
+  it uses no tool that changes anything, and nothing it's asked is learned.
+- **The admin dashboard** is at `/eagents`, with its token kept in the data volume:
+  `docker compose exec eagent cat /data/admin_token`.
+
+Measured on a first start: up in about 3.5 minutes, both models included; a question answered in 10 to 16 s on the
+CPU with the default model.
+
+## How a request runs
+
+Every request goes through STEM's eight phases, per instance
+(`eagent_pipeline`), after the STEM Agent paper
+([arXiv:2603.22359](https://arxiv.org/abs/2603.22359)); how eagent follows it and where it differs:
+[docs/STEM.md](docs/STEM.md).
+
+| Phase | What happens |
+|---|---|
+| perceive | the request in the instance's terms (numbers, metrics it mentions) |
+| adapt | fast path allowed? similarity needed? fast writes? who asks? |
+| skill_match | a learned procedure that may run now (`fast_path`) |
+| reason | skipped for a procedure; otherwise the local model |
+| plan, execute | replay the procedure's steps, or the model's tool calls |
+| learn | count the procedure's use; a model answer may become a procedure |
+| respond | the reply, and a `run_id` for feedback |
+
+A procedure matures like a STEM skill, from real outcomes (device metrics
+after the run, or a person's feedback): progenitor (the model still
+answers), committed (answers locally), mature, retired. Replaying a
+procedure goes back to the model when a step fails or a metric is outside
+its normal range.
+
+Component owners work together: a profile's `depends_on` (and
+`consults`) name the instances it relies on. Related owners are named in
+each other's prompts and can ask each other with the `ask_owner` tool: the
+asked instance answers through its own pipeline (a learned procedure or
+its model), only related owners can be asked, with no cycles and at most
+two hops (`eagent_owners`). An alert's analysis gets the dependencies'
+current state, and the dashboard draws who depends on whom with each
+one's health.
+
+learn (agentlearn) traces and scores every run and learns rules from them; the
+rules stay in this node (snapshot + the local vector store), tagged with
+the instances they came from.
+
+## Layout
+
+```
+apps/
+  agents/          instances (device profiles), the pipeline, fast path and
+                   procedures, monitoring, run statistics, tools, metrics
+  web/             the one HTTP/WebSocket server (port 8080): REST API
+                   (profiles, chat, feedback, procedures, statistics, alerts,
+                   approvals), the /eagents dashboard, the pages; every route
+                   is in eagent_router
+  learn/           tracing, outcome signals, learning cycles, learned rules
+  stem/            the pipeline's phase events and the tool circuit breaker
+  tools/           tools from MCP servers (HTTP, SSE, stdio) for the
+                   instances; client copied from BeamAI (see its NOTICE)
+  sandbox/         isolated code runs (alcove): the /sandbox page, examples
+  ncm/             Next-Concept Modeling: local coarse-to-fine text models in
+                   Python/PyTorch behind a port; NCM's code copied (NOTICE)
+  models/          model clients (local OpenAI-compatible endpoints)
+  vecstore/        the local vector store: packed vectors, keywords (BM25),
+                   both ranked together, one snapshot file per store
+  mqtt_bridge/     MQTT in and out (device metrics, alerts)
+config/            sys.config, vm.args
+run.sh             build and start the node
+Dockerfile         the image the FVLLMP stack runs
+docker/            seccomp-sandbox.json: the container profile code runs need
+```
+
+## The prompt: eagent at the terminal
+
+```
+$ eagent
+eagent at http://127.0.0.1:8080: 33 instances. /help for commands.
+eagent:ex-pump> why could the outlet pressure be high?
+High outlet pressure is almost always a restriction downstream: a partly closed or sticking outlet valve, or a
+blocked line (X200 manual). Check the outlet valve position first; don't raise the pump speed.
+(9 s; knowledge_base_retrieval, device_metrics)
+eagent:ex-pump> /good
+```
+
+`eagent` is how we work with eagent day to day: one Python file, standard library only.
+- **Plain text asks the current instance;** `/use` switches instance.
+- **Commands do the rest:**
+  - `/good` and `/bad` teach it from its answers, and `/why` shows how an answer was reached;
+  - instances, alerts, approvals, documents, metrics, learned procedures;
+  - Lean proofs and sandbox runs;
+  - `/cluster` and `/top` show the cluster's load.
+- **byobu:**
+  - prefix + **e** opens the prompt in its own window, prefix + **E** the cluster's live load;
+  - the status line shows eagent's health, each node's load and the open alerts, for example `eagent:✓ ⛁.6█ .1▁ 3⚠`.
+- **The same commands work from scripts:** `eagent status`, `eagent top`, `eagent cluster`.
+
+**Setting it up:** `tools/cli/install.sh http://127.0.0.1:8080`, then put your token in `~/.config/eagent/token`
+(mode 600). Every command: [tools/cli/README.md](tools/cli/README.md).
+
+## One cluster over several machines
+
+eagent's nodes join over Erlang distribution and share their work. Each node decides where work goes from what every
+node has free at that moment, and **there's no central coordinator:** every node asks the others for their load every
+5 seconds.
+
+- **Model calls** go to the node with the most free model slots, using that node's model server. If it fails, the
+  call runs locally.
+- **A new instance** is placed on the node with the most room: free jobs and model slots, load per CPU, memory, and
+  how many instances it already has.
+- **Any node accepts any request,** and forwards it to the instance's node.
+- **Owners talk across nodes:** an instance may depend on or consult an owner on another node, ask it with
+  `ask_owner` (the question runs on that owner's node), and see its health in its own alerts' analyses.
+- **Every node shows every instance,** each with its node; `GET /api/v1/cluster` and the prompt's `/cluster` show
+  each node's load.
+
+A cluster needs the node names (`EAGENT_CLUSTER`, `EAGENT_NODE_NAME`) and a shared cookie on every node, with one
+distribution port and optional TLS. Two nodes on one machine, to try it: [examples/cluster](examples/cluster/README.md).
+
+## Build and run
+
+There are three ways to run eagent, from the simplest:
+
+| | needs | for |
+|---|---|---|
+| [A. The chat assistant](#your-own-chat-assistant-in-one-command) | Docker | a private chat with your documents; nothing to build |
+| [B. eagent's image](#b-eagents-image) | Docker, a model server | owner agents and the API, without installing Erlang |
+| [C. From source](#c-from-source) | Erlang/OTP 27, rebar3 | developing eagent |
+
+Every way needs **a model** behind an OpenAI-compatible API: llama.cpp, vLLM, Ollama, LM Studio or similar, on your
+own machine. eagent never calls a service on the internet.
+
+### B. eagent's image
+
+```sh
+git clone <this repository> eagent && cd eagent
+docker build -t eagent .                 # about 5 minutes the first time
+docker volume create eagent-data
+docker run -d --name eagent \
+  -p 127.0.0.1:8080:8080 \
+  -v eagent-data:/data \
+  --security-opt seccomp=$PWD/docker/seccomp-sandbox.json \
+  -e VLLM_BASE_URL=http://host.docker.internal:11434/v1 \
+  -e LLM_MODEL=qwen2.5:7b \
+  --add-host host.docker.internal:host-gateway \
+  eagent
+```
+
+- **The model:** set `VLLM_BASE_URL` and `LLM_MODEL` to your model server. The example above is Ollama on the same
+  machine. A container can't reach a server that listens on `127.0.0.1` only, which is Ollama's default: start
+  Ollama with `OLLAMA_HOST=0.0.0.0`, or run eagent with `--network host` and use `http://127.0.0.1:11434/v1`.
+- **The seccomp profile** lets the sandbox confine code runs. Without it eagent still runs, but the sandbox stays off
+  and says why.
+- **Sign in** at http://localhost:8080/login with the admin token, which is made at the first start:
+  `docker exec eagent cat /data/admin_token`.
+
+### C. From source
+
+**What you need:**
+- **Erlang/OTP 27** and **rebar3** (from your package manager, [asdf](https://asdf-vm.com) or
+  [erlang.org](https://www.erlang.org/downloads));
+- **git, make and a C compiler** (the sandbox's port is built in C);
+- optionally, **Python 3** for NCM's local models, and **Docker** for the sandbox and browser tests.
+
+**Build, test and start:**
+
+```sh
+git clone <this repository> eagent && cd eagent
+make compile                                   # rebar3 compile: dependencies, then every app
+make test                                      # every eunit test, then the Common Test suites
+export VLLM_BASE_URL=http://127.0.0.1:11434/v1 # your model server
+export LLM_MODEL=qwen2.5:7b
+./run.sh                                       # builds, then runs in the foreground; Ctrl-C twice stops it
+```
+
+Then open **http://localhost:8080/login**. The admin token is in `data/admin_token`, made at the first start.
+
+**The prompt:** `tools/cli/install.sh http://127.0.0.1:8080`, then copy `data/admin_token` to
+`~/.config/eagent/token` (mode 600) and run `eagent`.
+
+**The settings that matter most** (all of them are in `run.sh`'s header):
+
+| variable | default | what |
+|---|---|---|
+| `VLLM_BASE_URL`, `LLM_MODEL`, `VLLM_API_KEY` | none | the model the instances call |
+| `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_MODEL` | none | embeddings for documents and procedures; without them, documents are searched by their words only |
+| `AGENTS_PORT` | 8080 | the HTTP port |
+| `AGENTS_API_TOKEN` | made once, kept in `data/admin_token` | the operator's token |
+| `AGENTS_DATA_DIR` | `./data` | everything eagent keeps: instances, documents, procedures, metrics, its database |
+| `SANDBOX_ENABLED` | on where it can be confined | code runs in the sandbox |
+| `MQTT_ENABLED` | false | device metrics over MQTT (needs a broker) |
+| `EAGENT_ASSISTANT`, `EAGENT_HOME` | off | the chat assistant, and `/` leading to its chat |
+
+**Your first instance,** created and asked over the API:
+
+```sh
+TOKEN=$(cat data/admin_token)
+curl -s -X PUT http://localhost:8080/api/v1/instances/my-pump \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "My pump", "kind": "device", "owner": {"name": "Me"},
+       "metrics": [{"name": "pressure", "unit": "bar", "min": 2, "max": 6}]}'
+curl -s -X POST http://localhost:8080/api/v1/instances/my-pump/chat \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"message": "What do you know about yourself?"}'
+```
+
+Or create it on the dashboard: **http://localhost:8080/eagents → New instance.** The
+[examples](examples/README.md) go further: a device that sends readings, a coding agent, Lean proofs, the sandbox,
+two nodes.
+
+### Tests
+
+```sh
+make test            # eunit and Common Test
+make ci              # what CI's check job runs: UTF-8 check, warnings as errors, xref, all tests
+make smoke           # the node starts and serves
+make test-sandbox    # the sandbox's isolation tests, in the image (Docker)
+make test-browser    # the admin pages in Chromium, against a node from the image (Docker)
+```
+
+### On an FVLLMP node
+
+eagent runs as one of an FVLLMP node's services, behind its router and beside its embeddings and memory services:
+[docs/FVLLMP.md](docs/FVLLMP.md).
+
+## Sandbox
+
+Code runs in isolation (`apps/sandbox`, on
+[alcove](https://github.com/msantos/alcove)): Erlang, Elixir, Python, Lua,
+shell. Each run gets its own user namespace (uid 1000, eagent's user
+outside, no capabilities once started), process and network namespaces (no
+network), a chroot into the image's read-only runtime root
+(`/opt/sandbox/root`; it writes only its work directory), an empty
+environment, rlimits (address space, CPU, processes, files, file size),
+an output cap and a wall-time limit, and a seccomp filter that refuses new
+namespaces, mount, chroot, ptrace, bpf, io_uring and keyrings. No sudo or
+setuid helper; the container needs `docker/seccomp-sandbox.json` (Docker's
+default profile plus namespace creation), which the stack's compose
+service sets. Where runs cannot be confined (no root, no profile), the
+sandbox stays off and says why; nothing runs unconfined.
+
+**From source** (not the Docker image), the sandbox needs two things the image has:
+- **its runtime root:** `make sandbox-root` builds it with Docker into `_build/sandbox-root`, and `run.sh` uses it
+  (or set `SANDBOX_ROOT`);
+- **a host that lets eagent's user create user namespaces.** Ubuntu 24.04 restricts them with AppArmor
+  (`kernel.apparmor_restrict_unprivileged_userns = 1`): the sandbox then says `cannot_confine`. Allow it for
+  Erlang's VM only, with an AppArmor profile, for example `/etc/apparmor.d/eagent-beam`, then
+  `sudo apparmor_parser -r /etc/apparmor.d/eagent-beam`. The profile names your `beam.smp`; find it with
+  `ls $(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().')/erts-*/bin/beam.smp`
+  (`/usr/lib/erlang/...` from Debian's package, `/usr/local/lib/erlang/...` when built from source):
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile eagent-beam /usr/lib/erlang/erts-*/bin/beam.smp flags=(unconfined) {
+    userns,
+  }
+  ```
+
+Without them the sandbox stays off and says why; the rest of eagent works.
+
+The `/sandbox` page (editor, examples, recent runs) and `/ws/sandbox`, and
+`GET /api/v1/sandbox/examples`, `POST /api/v1/sandbox/examples/:id/run`;
+in Erlang `sandbox_manager:execute/4`. Limits: `sandbox.app.src`
+(defaults and maxima), per request up to the maxima.
+
+## NCM (local coarse-to-fine models)
+
+`apps/ncm` runs [Next-Concept Modeling](https://github.com/HazyResearch/ncm)
+(HazyResearch, MIT): small generators that predict a hierarchy of codes
+coarse to fine, every position of a level in parallel, one model pass per
+level. The models stay in Python/PyTorch (`priv/ncm_worker.py`, CPU, the
+image's `/opt/ncm/venv`); `ncm_server` runs it as an Erlang port (JSON in
+4-byte frames), starts it on the first request, stops it after 15 minutes
+unused, restarts it after a crash or a timeout, and gives it no
+credentials. Checkpoints come from Hugging Face on first use (into
+`/data/ncm`) and load as weights only.
+
+| Task | Checkpoint | Use |
+|---|---|---|
+| `translate_de_en` | WMT14 | German to English, ~1.4 s per batch of sentences; instances use it as the `translate_de_en` tool |
+
+(The XSum summariser was dropped: it invented details on anything but
+news. NCM stays on the CPU: vLLM holds 90 % of the GB10's shared memory.)
+
+One loaded model takes about 2.7 GB (hence the container's 5 GB); the
+first call of a task loads it (about 15 s; minutes if it still has to be
+downloaded). `/ncm` shows a result level by level; `GET /api/v1/ncm`,
+`POST /api/v1/ncm/:task` (`{"inputs": [...], "levels"?: true}`),
+`POST /api/v1/ncm/:task/load`; in Erlang `ncm:generate/3`, `ncm:translate/1`.
+
+## Golden sets and answer signals
+
+Each instance can have a golden set: questions with checks on their answers
+(`/api/v1/instances/:id/golden`, `eagent_golden`), run on demand and after
+every profile change, without learning from them; a case that passed and
+now fails opens a `golden` alert. A wrong answer with `correct_answer` in
+feedback adds its question. Every run also records how its answer was
+founded (`eagent_quality`: read the target, used and cited the
+documentation, a value stated without reading, "I don't know"); the
+dashboard shows these per instance.
+
+## Teams, people and push
+
+- Client teams (`AGENTS_CLIENT_TOKENS`, `name:prefix:token`) reach only
+  their prefix's instances, and open the dashboard scoped to them
+  (`/eagents?token=…`). People (`AGENTS_PEOPLE_TOKENS`, `name:team:token`)
+  decide their team's owner requests; decisions record them. People can
+  also sign in with Gitea (`/auth/login`; `AGENTS_GITEA_USERS`
+  "user:team", team empty = the operator's rights; `EAGENT_GITEA_*`).
+- Events (`eagent_events`) go to webhooks (`/api/v1/webhooks`, signed), the
+  stack's MQTT, teams' brokers (`EAGENT_MQTT_TEAMS`), owners' mail
+  (`EAGENT_SMTP_*`) and each instance's timeline.
+- Templates make fleets (`/api/v1/templates`); a trusted procedure of one
+  member is offered to the others.
+- URLs a team may call (`api_base_url`, webhooks): `AGENTS_CLIENT_API_URLS`
+  plus proposals the operator approved.
+
+## State and backups
+
+eagent's state lives in ETS for reads and in Mnesia for durability
+(`/data/mnesia`, `AGENTS_DB_DIR`, `eagent_db`): each ETS table has a
+`db_<table>` Mnesia table (disc_copies, same type) and writes only its
+changed rows, in one transaction, when it changes (metrics every minute).
+Earlier `.ets` snapshot files are moved in on the first start (renamed
+`.migrated`). `eagent_db:select/2` runs a match specification over a
+table's rows; `GET /api/v1/admin/store` lists the tables.
+Backups: eagent makes a consistent Mnesia backup on request
+(`POST /api/v1/admin/backup`), for a backup script to archive with the rest
+of `/data` and read back to check it; a restore installs it as a fallback at
+the next start. Without `AGENTS_DB_DIR` (tests) the
+tables are saved as `.ets` files.
+
+When the main model stays busy through the retries or cannot be reached,
+a smaller model answers (`EAGENT_FALLBACK_URL`, `EAGENT_FALLBACK_MODEL`; in
+the stack `eagent-fallback`: Qwen2.5-3B-Instruct on the CPU, llama.cpp);
+the answer's `model_fallback` names it, and the rest of that conversation
+stays with it. Refusals (a 400) are not sent to it.
+
+Limits per client team (`AGENTS_CLIENT_LIMITS`): 600 requests a minute,
+300 model calls an hour by default; 429 with `Retry-After` past them.
+
+## Logs and metrics
+
+Logs are one JSON object per line on stdout (`time`, `level`, `msg`, `mfa`,
+and `instance`, `requester`, `run_id`, `agent` while a request runs);
+credentials are filtered out. `EAGENT_LOG_FORMAT=text` gives plain lines,
+`EAGENT_LOG_LEVEL=debug` the detail. No supervisor progress reports.
+
+`GET /metrics` (Prometheus text format) with the operator token, or with
+`AGENTS_METRICS_TOKEN` (at least 32 characters; opens only this path):
+runs by instance and path, errors, escalations, run and model-call
+durations, model calls, sandbox runs, NCM calls, HTTP requests, open
+alerts, waiting approvals, procedures by status, instances, VM memory.
+
+## A2A: each instance an agent to other agents
+
+eagent speaks the [Agent2Agent protocol](https://a2a-protocol.org), version 1.0, over its JSON-RPC binding. Every
+instance is an A2A agent: other agents (any A2A client) can find it, ask it, and follow the task.
+
+| | |
+|---|---|
+| `GET /a2a/<instance>/.well-known/agent-card.json` | the instance's Agent Card: its skill, its interface, Bearer security |
+| `GET /.well-known/agent-card.json` | this node's card: every instance the token may reach, one interface each (`tenant`) |
+| `POST /a2a/<instance>` | JSON-RPC 2.0: `SendMessage`, `GetTask`, `ListTasks`, `CancelTask` |
+
+```sh
+curl -s http://localhost:8080/a2a/pump-01 \
+  -H "Authorization: Bearer $TOKEN" -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+       "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
+                              "parts": [{"text": "What is the pressure now?"}]}}}'
+```
+
+- **A task is an eagent job.** `SendMessage` waits for the answer, or returns at once with
+  `"configuration": {"returnImmediately": true}`; `GetTask` follows it. The answer is the task's artifact and its status
+  message.
+- **A context is a conversation:** messages with the same `contextId`, or continuing a `taskId`, keep their history.
+- **Not supported yet:** streaming (`SendStreamingMessage`, `SubscribeToTask`), push notifications, an extended card;
+  each answers the protocol's error, and the card says so.
+- **Version 1.0 only:** a request without `A2A-Version: 1.0` (which A2A takes for 0.3) answers
+  `VersionNotSupportedError`.
+- **Security:** a Bearer token, as for the rest of the API; a team's token reaches only its own instances. In a
+  cluster, a request goes to the instance's node.
+
+## API (most used)
+
+Versioned under `/api/v1`; the whole API is described in OpenAPI 3 at
+`GET /api/v1/openapi.json` (`apps/web/priv/openapi.json`; a test checks it
+against the router). The earlier paths still work, with a `Deprecation`
+header.
+
+| Request | What |
+|---|---|
+| `PUT /api/v1/instances/:id` | create or change an instance (kind, metrics, tools, `mcp_tools`, `fast_path*`, `monitor`, `owner`, `depends_on`, `consults`) |
+| `POST /api/v1/instances/:id/chat` | `{"message", "mode"?}` → reply, path (fast / deep), `run_id` |
+| `POST /api/v1/instances/:id/feedback` | `{"run_id", "helpful"}` → the run's outcome |
+| `GET /api/v1/instances/:id/procedures` | what the instance learned; `PUT …/:proc` to approve or retire |
+| `GET /api/v1/stats` | the dashboard's figures (`window`, `instance`) |
+| `GET /api/v1/alerts` | monitoring alerts; `POST …/:id/ack` |
+| `GET /api/v1/approvals` | what waits for owners; `POST …/:id/approve` or `/reject` |
+| `GET /api/v1/tools` | MCP servers and their tools; `POST` reconnects |
+| `GET /api/v1/map` | instances, their health and owners, who depends on / consults whom |
+| `GET /eagents` | the dashboard |
+
+For other teams' services (client tokens, the API, recipes for component and device owners): [docs/owners-guide.md](docs/owners-guide.md).
+
+Background on the agents layer: `apps/agents/README.md`; on learn:
+`apps/learn/README.md`.
+
+## Credits
+
+eagent stands on the work of others:
+
+- **[agents.erl](https://github.com/arthurcolle/agents.erl)** by **Arthur M. Collé** (MIT): eagent began from it.
+  Its agents, tools and knowledge retrieval API were the starting point of `apps/agents` and `apps/models`.
+- **[ErlVectorDB](https://github.com/Modzer0/Erlvectordb)** by the **ErlVectorDB Contributors**: eagent's knowledge
+  bases were first kept in it. It has since been replaced by `apps/vecstore`, written for eagent, which still reads
+  the stores ErlVectorDB wrote.
+- **[alcove](https://github.com/msantos/alcove)** by **Michael Santos** (ISC): the sandbox confines every code run
+  with it.
+- **[BeamAI](https://github.com/TTalkPro/beamai)** (Apache-2.0): the MCP client in `apps/tools`.
+- **[NCM](https://github.com/HazyResearch/ncm)** by HazyResearch (MIT): the local coarse-to-fine models in `apps/ncm`.
+
+Licences and notices in full: [NOTICE](NOTICE).
+
+## Licence
+
+eagent is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Quanterall. The third-party code it
+contains keeps its own copyright and licence: see [NOTICE](NOTICE).
+
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: please report them privately, as
+[SECURITY.md](SECURITY.md) describes. Changes: [CHANGELOG.md](CHANGELOG.md).

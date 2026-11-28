@@ -1,0 +1,9 @@
+_build
+**/erl_crash.dump
+*.tgz
+*.log
+.env
+data
+_run
+_combined
+.git

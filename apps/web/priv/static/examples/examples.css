@@ -1,0 +1,41 @@
+/* examples page — on top of fvllmp-dashboard.css (dark only, like /eagents) */
+.fvd .topnav { display: flex; gap: 16px; margin: 0 0 10px; font-size: .85rem; }
+.fvd .topnav a { color: var(--text-dim); text-decoration: none; }
+.fvd .topnav a[aria-current="page"] { color: var(--text); font-weight: 600; }
+.fvd .topnav a:hover { color: var(--accent); }
+.fvd .dim { color: var(--text-dim); font-weight: normal; }
+
+.fvd .scenario { margin-bottom: 16px; }
+.fvd .scenario-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.fvd .scenario-head h2 { margin: 0 0 4px; }
+.fvd .scenario-head .actions { margin-left: auto; display: flex; gap: 8px; }
+.fvd .scenario p.summary { color: var(--text-dim); font-size: .88rem; margin: 4px 0 10px; max-width: 900px; }
+.fvd .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.fvd .chip { border: 1px solid var(--border-lt); border-radius: 12px; padding: 2px 10px; font-size: .78rem; color: var(--text-dim); text-decoration: none; }
+.fvd .chip:hover { border-color: var(--accent-dim); color: var(--text); }
+.fvd .chip b { color: var(--text); font-weight: 600; }
+
+.fvd .steps { list-style: none; margin: 0; padding: 0; }
+.fvd .step { border-top: 1px solid var(--border); padding: 10px 0; }
+.fvd .step-head { display: flex; align-items: baseline; gap: 10px; }
+.fvd .step-head .n { font-family: var(--mono); color: var(--text-faint); font-size: .8rem; min-width: 22px; }
+.fvd .step-head h3 { margin: 0; font-size: .95rem; }
+.fvd .step-head button { margin-left: auto; min-width: 70px; }
+.fvd .step p.explain { margin: 4px 0 0 32px; color: var(--text-dim); font-size: .84rem; }
+.fvd .result { margin: 8px 0 0 32px; display: flex; flex-direction: column; gap: 6px; }
+.fvd .act { border-left: 3px solid var(--border-lt); padding: 4px 10px; font-size: .84rem; }
+.fvd .act.ask { border-left-color: var(--accent-dim); }
+.fvd .act.check.bad { border-left-color: var(--err); }
+.fvd .act.check.good { border-left-color: var(--ok); }
+.fvd .act .who { font-family: var(--mono); font-size: .78rem; color: var(--text-faint); margin-right: 6px; }
+.fvd .act .q { color: var(--text-dim); }
+.fvd .act .reply { white-space: pre-wrap; margin-top: 4px; color: var(--text); }
+.fvd .act .meta { font-family: var(--mono); font-size: .75rem; color: var(--text-faint); margin-top: 3px; }
+.fvd .badge { display: inline-block; font-size: .72rem; border-radius: 3px; padding: 0 6px; margin-right: 6px; border: 1px solid; }
+.fvd .badge.local { color: #3987e5; border-color: #3987e5; }
+.fvd .badge.model { color: #d95926; border-color: #d95926; }
+.fvd .state-ok { color: var(--ok); }
+.fvd .state-abnormal, .fvd .state-error { color: var(--err); }
+.fvd .state-other { color: var(--text-faint); }
+.fvd .analysis { margin-top: 4px; color: var(--text-dim); white-space: pre-wrap; max-height: 9.5em; overflow: auto; }
+.fvd .running { color: var(--warn); font-size: .84rem; }

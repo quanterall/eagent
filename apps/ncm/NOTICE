@@ -1,0 +1,13 @@
+apps/ncm/priv/ncm/ (models/, tokenization/, utils/) is copied unchanged from
+Next-Concept Modeling, https://github.com/HazyResearch/ncm, commit
+c70274273f489abc73832b2b98584a8483b6b203 (2026-10-14), MIT license (priv/ncm/LICENSE):
+
+    Kumbong, Khare, Mlauzi, Woen, Ding, Buchanan, Arora, Mirhoseini, Ré.
+    Next-Concept Modeling: Fast, Parallel Coarse-to-Fine Text Generation.
+    arXiv:2610.14162, 2026.
+
+The checkpoints are not included: the worker downloads them from
+https://huggingface.co/hazyresearch/ncm-checkpoints on first use.
+
+priv/ncm_worker.py (eagent's) follows NCM's scripts/eval_shard.py for
+generation and decoding.

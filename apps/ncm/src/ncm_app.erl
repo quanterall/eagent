@@ -1,0 +1,9 @@
+%%% ncm_app.erl
+-module(ncm_app).
+-behaviour(application).
+-export([start/2, stop/1]).
+
+start(_Type, _Args) ->
+    ncm_sup:start_link().
+
+stop(_State) -> ok.
