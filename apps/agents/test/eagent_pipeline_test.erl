@@ -79,11 +79,21 @@ render_summary_test() ->
     %% the instance's metrics, as list_metrics gives them: each with its latest
     %% value (the model may answer "what are the values now" from this read; the
     %% replay printed the names only, and the operator got no values)
-    ?assertEqual(<<"level_pct: 61 now; temp_c: 23 now; flow">>,
+    ?assertEqual(<<"level_pct: 61 now\n- temp_c: 23 now\n- flow">>,
                  iolist_to_binary(fast_path:render_step(<<"device_metrics">>, #{},
                      #{<<"metrics">> => [#{<<"metric">> => <<"level_pct">>, <<"last_value">> => 61, <<"samples">> => 3},
                                          #{<<"metric">> => <<"temp_c">>, <<"last_value">> => 23, <<"samples">> => 3},
-                                         #{<<"metric">> => <<"flow">>}]}))).
+                                         #{<<"metric">> => <<"flow">>}]}))),
+    %% the whole device's summary (summary without a metric): each metric's
+    %% statistics, as in the live learning test's B2 (2026-11-29)
+    ?assertEqual(<<"level_pct: 61 now; over the last 60 minutes: min 55, mean 58.0, max 61 (2 samples)\n- "
+                   "temp_c: no samples in the window">>,
+                 iolist_to_binary(fast_path:render_step(<<"device_metrics">>, #{},
+                     #{<<"window_minutes">> => 60,
+                       <<"metrics">> => [#{<<"metric">> => <<"level_pct">>, <<"last">> => 61, <<"min">> => 55,
+                                           <<"mean">> => 58.0, <<"max">> => 61, <<"count">> => 2,
+                                           <<"window_ms">> => 3_600_000},
+                                         #{<<"metric">> => <<"temp_c">>, <<"no_data_in_window">> => true}]}))).
 
 %% parameters: template, signature, slots
 template_test() ->

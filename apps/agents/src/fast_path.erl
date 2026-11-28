@@ -687,14 +687,20 @@ render_step(<<"device_metrics">>, _Args, #{<<"metric">> := M, <<"samples">> := S
               [M, <<": ">>, num(V), <<" at ">>, time(T), <<" (">>,
                integer_to_binary(length(S)), <<" samples)">>]
     end;
-%% the instance's metrics, each with its latest value: a model may answer
-%% "what are the values now" from this read alone
-render_step(<<"device_metrics">>, _Args, #{<<"metrics">> := Ms}) ->
-    lists:join(<<"; ">>, [case M of
-                              #{<<"last_value">> := V} when is_number(V) ->
-                                  [to_text(name_of(<<"metric">>, M)), <<": ">>, num(V), <<" now">>];
-                              _ -> to_text(name_of(<<"metric">>, M))
-                          end || M <- Ms]);
+%% several metrics in one read, each with its values: the whole device's
+%% summary (each a metric's statistics, as one metric's summary above), or
+%% list_metrics (each its latest value). A model may answer "what are the
+%% values now" from either; the names alone told the operator nothing.
+render_step(<<"device_metrics">>, Args, #{<<"metrics">> := Ms}) ->
+    lists:join(<<"\n- ">>, [case M of
+                                #{<<"metric">> := _, <<"last">> := _} ->
+                                    render_step(<<"device_metrics">>, Args, M);
+                                #{<<"last_value">> := V} when is_number(V) ->
+                                    [to_text(name_of(<<"metric">>, M)), <<": ">>, num(V), <<" now">>];
+                                #{<<"no_data_in_window">> := true} ->
+                                    [to_text(name_of(<<"metric">>, M)), <<": no samples in the window">>];
+                                _ -> to_text(name_of(<<"metric">>, M))
+                            end || M <- Ms]);
 render_step(<<"device_metrics">>, _Args, #{<<"devices">> := Ds}) ->
     [<<"devices: ">>, lists:join(<<", ">>, [to_text(name_of(<<"device">>, D)) || D <- Ds])];
 render_step(<<"device_api">>, Args, R) ->
