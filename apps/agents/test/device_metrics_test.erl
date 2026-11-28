@@ -233,3 +233,34 @@ own_device_default_test() ->
     put(eagent_agent_id, <<"some-agent">>),
     ?assertEqual(#{}, agent_tools:own_domain(device_metrics, #{})),
     erase(eagent_agent_id).
+
+%% A slow snapshot (in production 4 s for 1.2 million samples) no longer holds
+%% up the readings: they are recorded while it is written, and a failed one
+%% leaves the changes for the next.
+snapshot_in_background_test_() ->
+    {setup,
+     fun() ->
+         meck:new(ets_snapshot, [passthrough, no_link]),
+         ets:new(snapshot_test_saves, [named_table, public]),
+         ets:insert(snapshot_test_saves, {n, 0}),
+         meck:expect(ets_snapshot, save, fun(_, _) ->
+             N = ets:update_counter(snapshot_test_saves, n, 1),
+             timer:sleep(1500),
+             case N of 1 -> {error, disk_full}; _ -> ok end end),
+         start()
+     end,
+     fun(Pid) -> stop(Pid), ets:delete(snapshot_test_saves), meck:unload(ets_snapshot) end,
+     fun(Pid) -> [?_test(begin
+         {ok, _} = device_metrics:record(<<"tank-1">>, #{<<"level">> => 50}, undefined),
+         Pid ! snapshot,                                    %% the timer's message
+         timer:sleep(100),
+         {T, {ok, #{stored := 1}}} = timer:tc(fun() -> device_metrics:record(<<"tank-1">>, #{<<"level">> => 51}, undefined) end),
+         ?assert(T < 500_000),                              %% recorded during the 1.5 s save
+         Pid ! snapshot,                                    %% one at a time: not a second save now
+         timer:sleep(1700),
+         ?assertEqual([{n, 1}], ets:lookup(snapshot_test_saves, n)),
+         %% the first failed: the next timer saves again
+         Pid ! snapshot,
+         timer:sleep(1700),
+         ?assertEqual([{n, 2}], ets:lookup(snapshot_test_saves, n))
+     end)] end}.

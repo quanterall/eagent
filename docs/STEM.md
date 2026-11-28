@@ -35,7 +35,7 @@ short-circuit (`eagent_pipeline`):
 | **progenitor** (crystallization) | when at least 3 episodes share an action key and topic words appear in at least 50% of them | from **one** model answer whose tool calls qualify: faster to learn, and still never run without the model until trusted |
 | **committed** | after 3 successful activations at a success rate of at least 0.6; short-circuits Reason → Plan | after `fast_path_min_confirmations` (default 1) of its runs **scored success by an outcome signal** (the device's metrics after a settle period, a person's feedback, or what a read-only answer read and stated), or approved by hand. Where the owner approves procedures, it waits for that decision first. |
 | **mature** | after 10 successful activations; matching priority | after 10 fast runs without a failure |
-| **apoptosis** | success rate below 0.3 after at least 10 activations | stricter: a committed procedure's fast run that scores failure, or a mature one's scored fast runs below 70% (at least 3 scored); or retired by hand |
+| **apoptosis** | success rate below 0.3 after at least 10 activations | stricter: the answer it was learned from scored failure (a person marked it wrong), at any stage; a committed procedure's fast run that scores failure, or a mature one's scored fast runs below 70% (at least 3 scored); or retired by hand |
 | **matching** | by intent and keywords (embedding-based matching is future work in the paper) | by meaning (embeddings, a similarity threshold, default 0.92) or by shared words without embeddings, with the same numbers and the same metrics as its example |
 
 The main difference is **what counts as success.** In the paper an activation succeeds when its execution does. In

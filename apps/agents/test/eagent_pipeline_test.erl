@@ -64,13 +64,26 @@ maturity_test() ->
     %% mature tolerates a failure, not a poor record
     ?assertEqual(none, fast_path:maturity(P(<<"mature">>, 30), [], [success, success, success, failure])),
     ?assertMatch({<<"retired">>, _}, fast_path:maturity(P(<<"mature">>, 30), [], [success, failure, failure])),
-    ?assertEqual(none, fast_path:maturity(P(<<"retired">>, 30), [success], [success])).
+    ?assertEqual(none, fast_path:maturity(P(<<"retired">>, 30), [success], [success])),
+    %% the answer it was learned from scored failure (a person marked it wrong,
+    %% after the judge had found it right): retired at any stage, never replayed
+    [?assertMatch({<<"retired">>, _}, fast_path:maturity(P(S, 3), [success, failure], [success]))
+     || S <- [<<"progenitor">>, <<"committed">>, <<"mature">>]],
+    ?assertMatch({<<"retired">>, _}, fast_path:maturity(P(<<"progenitor">>, 0), [failure], [])).
 
 render_summary_test() ->
     Line = iolist_to_binary(fast_path:render_step(<<"device_metrics">>, #{},
              #{<<"metric">> => <<"pressure_bar">>, <<"last">> => 4.2, <<"min">> => 3.9,
                <<"mean">> => 4.1, <<"max">> => 4.4, <<"count">> => 12, <<"window_ms">> => 3_600_000})),
-    ?assertEqual(<<"pressure_bar: 4.2 now; over the last 60 minutes: min 3.9, mean 4.1, max 4.4 (12 samples)">>, Line).
+    ?assertEqual(<<"pressure_bar: 4.2 now; over the last 60 minutes: min 3.9, mean 4.1, max 4.4 (12 samples)">>, Line),
+    %% the instance's metrics, as list_metrics gives them: each with its latest
+    %% value (the model may answer "what are the values now" from this read; the
+    %% replay printed the names only, and the operator got no values)
+    ?assertEqual(<<"level_pct: 61 now; temp_c: 23 now; flow">>,
+                 iolist_to_binary(fast_path:render_step(<<"device_metrics">>, #{},
+                     #{<<"metrics">> => [#{<<"metric">> => <<"level_pct">>, <<"last_value">> => 61, <<"samples">> => 3},
+                                         #{<<"metric">> => <<"temp_c">>, <<"last_value">> => 23, <<"samples">> => 3},
+                                         #{<<"metric">> => <<"flow">>}]}))).
 
 %% parameters: template, signature, slots
 template_test() ->

@@ -42,7 +42,8 @@
 %%               (eagent_approvals), never runs meanwhile
 %%   mature      committed, then `fast_path_mature_uses` fast runs without a
 %%               failure
-%%   retired     apoptosis: a committed procedure's fast run scored failure,
+%%   retired     the answer it was learned from scored failure (at any
+%%               stage), or apoptosis: a committed procedure's fast run scored failure,
 %%               or a mature one's scored fast runs fell below 70% success
 %%               (at least 3 scored); or retired with set_status/2
 %%
@@ -617,13 +618,28 @@ format_dec(V, D) when is_number(V) -> float_to_binary(float(V), [{decimals, D}])
 %% the runs it was learned from (Source) and of its fast runs (Fast), and
 %% its use count: {NewStatus, Why} or none.
 -spec maturity(map(), [atom()], [atom()]) -> {binary(), binary()} | none.
-maturity(#{<<"status">> := <<"progenitor">>}, Source, _Fast) ->
+%% A run it was learned from scored failure: retired, whatever its stage. A
+%% read-only answer is judged at once and its procedure may be trusted at
+%% once; a person marking that answer wrong afterwards must still stop it
+%% (until 2026-11-28 only the fast runs' outcomes counted once trusted, and
+%% a procedure learned from a corrected answer kept answering without the
+%% model).
+maturity(#{<<"status">> := S} = P, Source, Fast)
+  when S =:= <<"progenitor">>; S =:= <<"committed">>; S =:= <<"mature">> ->
+    case lists:member(failure, Source) of
+        true -> {<<"retired">>, <<"the answer it was learned from was scored wrong">>};
+        false -> maturity1(S, P, Source, Fast)
+    end;
+maturity(_P, _Source, _Fast) ->
+    none.
+
+maturity1(<<"progenitor">>, _P, Source, _Fast) ->
     Needed = application:get_env(agents, fast_path_min_confirmations, 1),
     case length([S || S <- Source, S =:= success]) >= Needed of
         true  -> {<<"committed">>, <<"confirmed by the outcome signal">>};
         false -> none
     end;
-maturity(#{<<"status">> := <<"committed">>} = P, _Source, Fast) ->
+maturity1(<<"committed">>, P, _Source, Fast) ->
     case lists:member(failure, Fast) of
         true -> {<<"retired">>, <<"apoptosis: a fast run scored failure">>};
         false ->
@@ -632,15 +648,13 @@ maturity(#{<<"status">> := <<"committed">>} = P, _Source, Fast) ->
                 false -> none
             end
     end;
-maturity(#{<<"status">> := <<"mature">>}, _Source, Fast) ->
+maturity1(<<"mature">>, _P, _Source, Fast) ->
     Scored = [O || O <- Fast, O =:= success orelse O =:= failure],
     Good = length([O || O <- Scored, O =:= success]),
     case length(Scored) >= 3 andalso Good / length(Scored) < 0.7 of
         true  -> {<<"retired">>, <<"apoptosis: fast runs below 70% success">>};
         false -> none
-    end;
-maturity(_P, _Source, _Fast) ->
-    none.
+    end.
 
 %% Lowercase, punctuation to spaces (decimal points kept), single spaces.
 -spec normalise(binary()) -> binary().
@@ -673,8 +687,14 @@ render_step(<<"device_metrics">>, _Args, #{<<"metric">> := M, <<"samples">> := S
               [M, <<": ">>, num(V), <<" at ">>, time(T), <<" (">>,
                integer_to_binary(length(S)), <<" samples)">>]
     end;
+%% the instance's metrics, each with its latest value: a model may answer
+%% "what are the values now" from this read alone
 render_step(<<"device_metrics">>, _Args, #{<<"metrics">> := Ms}) ->
-    [<<"metrics: ">>, lists:join(<<", ">>, [to_text(name_of(<<"metric">>, M)) || M <- Ms])];
+    lists:join(<<"; ">>, [case M of
+                              #{<<"last_value">> := V} when is_number(V) ->
+                                  [to_text(name_of(<<"metric">>, M)), <<": ">>, num(V), <<" now">>];
+                              _ -> to_text(name_of(<<"metric">>, M))
+                          end || M <- Ms]);
 render_step(<<"device_metrics">>, _Args, #{<<"devices">> := Ds}) ->
     [<<"devices: ">>, lists:join(<<", ">>, [to_text(name_of(<<"device">>, D)) || D <- Ds])];
 render_step(<<"device_api">>, Args, R) ->

@@ -147,7 +147,7 @@ init([]) ->
     end,
     self() ! sweep,                          %% apply retention to restored data
     erlang:send_after(snapshot_ms(), self(), snapshot),
-    {ok, #{seq => 0, dir => Dir, dirty => false}}.
+    {ok, #{seq => 0, dir => Dir, dirty => false, saving => undefined}}.
 
 handle_call({record, Dev, Metrics, Ts}, _From, #{seq := Seq0} = State) ->
     {Stored, Rejected, Seq} =
@@ -176,10 +176,21 @@ handle_info(sweep, State) ->
     [trim(Key, Cutoff, max_samples()) || {Key, _, _, _} <- ets:tab2list(?SERIES)],
     erlang:send_after(?SWEEP_MS, self(), sweep),
     {noreply, State#{dirty := maps:get(dirty, State) orelse ets:info(?SAMPLES, size) =/= Before}};
-handle_info(snapshot, #{dirty := Dirty} = State) ->
-    _ = case Dirty of true -> write_snapshot(State); false -> ok end,
+%% The periodic snapshot is written by a process of its own, so readings keep
+%% being recorded meanwhile: saving 1.2 million samples to the store takes
+%% about 4 s (seen in production, 2026-11-28), and every push waiting behind
+%% it timed out after 5 s. One at a time; what changes meanwhile is dirty
+%% again and goes with the next one.
+handle_info(snapshot, #{dirty := true, saving := undefined} = State) ->
     erlang:send_after(snapshot_ms(), self(), snapshot),
-    {noreply, State#{dirty := false}};
+    {_, Ref} = spawn_monitor(fun() -> ok = write_snapshot(State) end),
+    {noreply, State#{dirty := false, saving := Ref}};
+handle_info(snapshot, State) ->
+    erlang:send_after(snapshot_ms(), self(), snapshot),
+    {noreply, State};
+handle_info({'DOWN', Ref, process, _, Why}, #{saving := Ref} = State) ->
+    %% a snapshot that failed: its changes go with the next one
+    {noreply, State#{saving := undefined, dirty := maps:get(dirty, State) orelse Why =/= normal}};
 handle_info(_Info, State) ->
     {noreply, State}.
 

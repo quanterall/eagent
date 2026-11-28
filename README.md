@@ -33,16 +33,7 @@ machines) and L1 (FVLLMP: models, router, memory, federation), plus L2 (developm
 development process. What each layer gives eagent: [docs/FVLLMP.md](docs/FVLLMP.md). FVLLMP's website:
 [fvllmp.quanterall.com](https://fvllmp.quanterall.com).
 
-```mermaid
-flowchart TB
-    L4["<b>L4 · the application</b><br/>what the layers below develop and run: the first was TechUPGRADE"]
-    L3["<b>L3 · component-owner agents: eagent</b><br/>an owner for each component and device · open source"]
-    L2["<b>L2 · development teams and audit</b><br/>agents that plan and code; an audit that grades their work"]
-    L1["<b>L1 · FVLLMP's services</b><br/>models, router, memory, embeddings, the federation"]
-    L0["<b>L0 · the machines</b><br/>hosts, GPUs, network, the node installer"]
-    L4 --- L3 --- L2 --- L1 --- L0
-    style L3 stroke-width:3px
-```
+<p align="center"><img src="docs/img/fvllmp-stack.svg" width="760" alt="The FVLLMP stack: L4 the application (uses the stack); L3 component-owner agents, eagent (open source); L2 development teams and audit, L1 FVLLMP's services, L0 the machines (to come)"></p>
 
 FVLLMP is being open-sourced layer by layer, and eagent (L3) is the first published. eagent also runs without the
 layers below it: one machine and a local model server.
