@@ -43,6 +43,8 @@ init([]) ->
           type => worker, modules => [vector_knowledge_store]},
 
         %% knowledge triples, beside the documents (the paper's semantic memory)
+        #{id => eagent_averato, start => {eagent_averato, start_link, []},
+          restart => permanent, shutdown => 5000, type => worker, modules => [eagent_averato]},
         #{id => eagent_triples, start => {eagent_triples, start_link, []},
           restart => permanent, shutdown => 5000, type => worker, modules => [eagent_triples]},
 

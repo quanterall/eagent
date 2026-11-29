@@ -70,6 +70,23 @@ today on one of the two machines, on local models only. Each instance has a pers
 Try the same pattern on your machine: [examples/device-owner](examples/device-owner) runs a simulated pump, its
 owner's answers, and an alert with its analysis when the intake clogs.
 
+## Install on your computer, in one command
+
+On a Linux laptop or computer with Docker:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/quanterall/eagent/main/install.sh | sh
+```
+
+[install.sh](install.sh) downloads eagent's source, builds it in Docker, and starts it with a small local model and
+the [Averato Messenger](https://averato.com) companion. It also creates a first assistant. Then:
+- **To chat with it from your phone,** run it with the pairing code the messenger shows (Chats, AI agent, On my
+  computer): `… | sh -s -- --pair AV2-…`.
+- **For better answers,** use `--model-url` with any OpenAI-compatible model server.
+
+Everything stays in `~/eagent` and Docker, under its own compose project, and listens only on your computer. Run it
+again to upgrade; it prints how to stop, start and remove it.
+
 ## Your own chat assistant, in one command
 
 eagent can run as a small, private ChatGPT-like service on your own computer: a chat page, your own documents to
@@ -498,6 +515,54 @@ curl -s http://localhost:8080/a2a/pump-01 \
   `VersionNotSupportedError`.
 - **Security:** a Bearer token, as for the rest of the API; a team's token reaches only its own instances. In a
   cluster, a request goes to the instance's node.
+
+## Averato Messenger: chat with an instance from your phone
+
+An instance can be a chat in the [Averato Messenger](https://averato.com): you write to it from your phone as to
+anyone, it answers there, and its alerts and approval requests come as messages too. Two ways to connect it:
+
+**On your own computer, with no public address** (the messenger's peer protocol, version 2): no open port, no
+domain, no certificate.
+1. Start the companion beside eagent: `docker compose --profile averato up -d` in the quickstart
+   ([tools/peer](tools/peer)).
+2. In the messenger: Chats, AI agent, **On my computer**: it shows a pairing code, `AV2-…`.
+3. Pair the instance with it: `/averato pair AV2-…` in the prompt, or on the instance's page.
+
+The companion waits at Averato's meeting point under IDs only your phone and this pairing can compute, and your
+phone connects to it directly, over an encrypted WebRTC data channel (IPv6, or IPv4 through the routers via STUN).
+Each side proves its encryption key with the pairing secret, so the meeting point only introduces them: it sees no
+messages and keeps nothing. There's no relay: when neither router allows a direct connection (some mobile networks),
+use the second way.
+
+**On a server with an HTTPS address** (the messenger's version 1):
+1. Make a key: `/averato new Ivan` in the prompt, or **Connect to Averato Messenger** on the instance's page. It
+   shows the service address, the agent name (the instance's id) and the key, only then.
+2. In the messenger: Chats, AI agent, and enter the three values.
+
+The phone calls eagent directly at `/averato-agent/v1/agents/<instance>`. These paths take only the instance's
+Averato keys (no other eagent token works there) and answer only the messenger's origins (CORS;
+`EAGENT_AVERATO_ORIGINS`). eagent itself serves plain HTTP and isn't meant to face the internet: put a TLS reverse
+proxy in front of it that passes **only `/averato-agent/`**, and set `EAGENT_AVERATO_URL` to its address. With Caddy:
+
+```
+agents.example.com {
+    handle /averato-agent/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle {
+        respond 404
+    }
+}
+```
+
+**Either way:**
+- **A message** runs as a job of the instance, in a conversation of its own, so it keeps its context. An answer
+  within 20 seconds comes back at once; a longer one as soon as it's ready. A message sent twice runs once. At most
+  30 messages a minute.
+- **Notifications:** the instance's alerts and approval requests come into your latest conversation, unless the key
+  or pairing is quiet (`/averato new Ivan quiet`). With the companion, a closed app is woken.
+- **Keys and pairings** are listed, and revoked, with `/averato` and on the instance's page. Only a key's hash is
+  kept; a pairing's secret is kept for the companion. Conversations are kept 30 days.
 
 ## API (most used)
 

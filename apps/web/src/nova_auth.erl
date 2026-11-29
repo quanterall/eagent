@@ -99,10 +99,12 @@ execute(Req, Env) ->
     end.
 
 %% The public chats (public_handler checks each instance allows one), their
-%% page, and the sign-in page: no token needed.
+%% page, and the sign-in page: no token needed. The Averato Messenger's API
+%% takes its own keys, which averato_handler checks (eagent's tokens don't
+%% work there).
 public_prefix(Path) ->
     lists:any(fun(P) -> binary:longest_common_prefix([Path, P]) =:= byte_size(P) end,
-              [<<"/api/public/">>, <<"/public/">>, <<"/login">>]).
+              [<<"/api/public/">>, <<"/public/">>, <<"/login">>, <<"/averato-agent/">>]).
 
 %% Is Token one eagent accepts (the operator's, a person's or a team's)?
 %% For the sign-in page (auth_handler: POST /auth/token).

@@ -11,6 +11,7 @@ Configuration: EAGENT_URL (default http://127.0.0.1:8080) and the operator's or 
 EAGENT_TOKEN_FILE (default ~/.config/eagent/token), else EAGENT_TOKEN. ~/.config/eagent/cli.env may set both.
 Python's standard library only.
 """
+import re
 import json
 import os
 import select
@@ -239,6 +240,7 @@ HELP = """Type a question to ask the current instance. Commands:
  the instance      /list  /use <id>  /profile  /prompt  /history [days]  /metrics [metric [minutes]]
                    /rules [approve|retire <id>]  /procedures [approve|retire|reset|forget <id>]
                    /golden [run]  /pipeline (STEM: the last request's 8 phases)
+                   /averato [new [person] [quiet] | pair <code> [person] | revoke <key>]  (chat with it from your phone)
  questions         /new (a new conversation)  /jobs  /job <id>  /rounds <n|off>  /schema <file.json|off>
  documentation     /docs <query>  /ingest <file>
  operations        /alerts  /ack <alert>  /approvals  /approve <id> [note]  /reject <id> [note]
@@ -411,6 +413,50 @@ class Session:
         else:
             self.api.call("PUT", "/instances/%s/%s/%s" % (inst, kind, a[1]), {"status": verbs[a[0]]})
         print("%s %s" % (a[1], a[0] + ("d" if a[0].endswith("e") else "ed")))
+
+    def cmd_averato(self, a):
+        """The instance as a chat in the Averato Messenger: its keys, a new one, or one revoked."""
+        inst = self.need_cur()
+        path = "/instances/%s/averato-keys" % inst
+        a = " ".join(a).split()        # "eagent averato new Ivan" passes one string
+        if a and a[0] == "new":
+            words = a[1:]
+            body = {"notify": "quiet" not in words}
+            person = [w for w in words if w != "quiet"]
+            if person:
+                body["person"] = person[0]
+            x = self.api.call("POST", path, body)
+            print("In the Averato Messenger: Chats, AI agent. Enter:")
+            print("  service address  %s" % (x.get("service_address") or
+                                              "(eagent's https address: set EAGENT_AVERATO_URL or EAGENT_PUBLIC_URL)"))
+            print("  agent name       %s" % x["agent"])
+            print("  access key       %s" % x["key"])
+            print(dim("The key is shown only now. %s" % ("Alerts and approvals come as messages too."
+                                                         if body["notify"] else "No notifications (quiet).")))
+        elif a and a[0] == "pair" and len(a) > 1:
+            # the pairing code the messenger shows (On my computer); the code may be written with spaces
+            words, taken, n = a[1:], [], 0
+            for w in words:                       # the code's words until its 26 characters (after AV2)
+                if n >= 26:
+                    break
+                taken.append(w)
+                n += len(re.sub(r"(?i)^AV2|[-\s]", "", w))
+            code, person = " ".join(taken), words[len(taken):]
+            body = {"pairing_code": code}
+            if person:
+                body["person"] = person[0]
+            x = self.api.call("POST", path, body)
+            print("Paired: %s (%s). The companion, eagent-peer, carries the chat; while it runs, the agent shows as "
+                  "online in the messenger." % (x["agent"], x["paired"]["id"]))
+        elif a and a[0] == "revoke" and len(a) > 1:
+            self.api.call("DELETE", "%s/%s" % (path, a[1]))
+            print("revoked %s" % a[1])
+        else:
+            keys = self.api.call("GET", path).get("keys", [])
+            if not keys:
+                print(dim("no keys yet: /averato new [person] to make one"))
+            table([[k["id"], k.get("person", ""), "yes" if k.get("notify") else "no", when(k.get("created_at"))]
+                   for k in keys], ["key", "person", "notifications", "made"])
 
     def cmd_rules(self, a):
         self.status_change("rules", a, {"approve": "active", "retire": "deprecated"})

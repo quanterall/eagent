@@ -1,6 +1,7 @@
 # eagent CI on GitHub: on every push and pull request.
 #   check    the UTF-8 check, the examples, warnings as errors, xref, eunit
 #            and Common Test, and the node starts and serves (make ci)
+#   peer     the Averato companion's Go tests (tools/peer)
 #   image    the Docker image builds; the sandbox's isolation tests pass in it
 #            with eagent's seccomp profile; the admin pages pass their browser
 #            tests against a node from it
@@ -23,6 +24,19 @@ jobs:
           rebar3-version: "3.27"
       - name: make ci
         run: make ci
+
+  peer:
+    # the Averato companion (tools/peer, Go): the protocol checked against the messenger's reference values
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tools/peer/go.sum
+      - name: go vet and test
+        working-directory: tools/peer
+        run: go vet ./... && go test ./...
 
   image:
     needs: check

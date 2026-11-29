@@ -55,6 +55,14 @@ api() ->
      %% the API's description (OpenAPI 3)
      {"/api/v1/openapi.json",                   cowboy_static,           {priv_file, web, "openapi.json"}},
 
+     %% the instances as chats in the Averato Messenger: the messenger's API (its
+     %% own keys, not eagent's tokens), and the owner's keys for it
+     {"/averato-agent/v1/agents/:agent",        averato_handler,         agent},
+     {"/averato-agent/v1/agents/:agent/messages", averato_handler,       messages},
+     {"/api/profiles/:id/averato-keys",         averato_handler,         keys},
+     {"/api/profiles/:id/averato-keys/:key",    averato_handler,         keys},
+     {"/api/averato/pairings",                  averato_handler,         pairings},
+
      %% instances: profiles, chat, feedback, procedures (device_profiles_handler)
      {"/api/profiles",                          device_profiles_handler, []},
      {"/api/profiles/:id",                      device_profiles_handler, []},

@@ -80,6 +80,7 @@ prefixes() ->
      {<<"templates">>, <<"/api/templates">>},
      {<<"whoami">>,    <<"/api/whoami">>},
      {<<"callers">>,   <<"/api/callers">>},
+     {<<"averato">>,   <<"/api/averato">>},
      {<<"cluster">>,   <<"/api/cluster">>},
      {<<"public">>,    <<"/api/public">>},
      {<<"admin">>,     <<"/api/admin">>}] ++

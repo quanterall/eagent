@@ -270,6 +270,56 @@
     }, fail);
   }
 
+  // -- Averato Messenger: keys for chatting with the instance from a phone ------------------
+  function loadAverato() {
+    return api("GET", V + "/averato-keys").then(function (x) {
+      var box = clear($("averato-keys"));
+      if (!x.keys.length) { note(box, "No keys yet. Make one, then enter the three values in the messenger (Chats, AI agent)."); return; }
+      var t = el("table", {});
+      t.appendChild(el("tr", {}, ["Key", "Person", "Notifications", "Made", ""].map(function (h) { return el("th", { text: h }); })));
+      x.keys.forEach(function (k) {
+        var revoke = el("button", { text: "Revoke", onclick: function () {
+          api("DELETE", V + "/averato-keys/" + encodeURIComponent(k.id)).then(loadAverato, fail); } });
+        t.appendChild(el("tr", {}, [el("td", { text: k.id }), el("td", { text: k.person || "" }),
+          el("td", { text: k.notify ? "yes" : "no" }), el("td", { text: new Date(k.created_at).toLocaleString() }),
+          el("td", {}, [revoke])]));
+      });
+      box.appendChild(t);
+    }, function (e) { note($("averato-keys"), "Keys can't be listed: " + (e.message || e)); });
+  }
+
+  function newAverato() {
+    var body = { notify: $("averato-notify").checked }, person = $("averato-person").value.trim();
+    if (person) body.person = person;
+    api("POST", V + "/averato-keys", body).then(function (x) {
+      var box = clear($("averato-shown"));
+      box.appendChild(el("p", { text: "In the Averato Messenger, Chats, AI agent, enter:" }));
+      var t = el("table", {});
+      [["Service address", x.service_address || "eagent's https address (not set: EAGENT_AVERATO_URL)"],
+       ["Agent name", x.agent], ["Access key", x.key]].forEach(function (r) {
+        t.appendChild(el("tr", {}, [el("th", { text: r[0] }), el("td", {}, [el("code", { text: r[1] })])]));
+      });
+      box.appendChild(t);
+      box.appendChild(el("p", { cls: "muted", text: "The key is shown only now: copy it into the messenger before leaving this page." }));
+      $("averato-person").value = "";
+      return loadAverato();
+    }, fail);
+  }
+
+  function pairAverato() {
+    var code = $("averato-code").value.trim();
+    if (!code) return;
+    var body = { pairing_code: code, notify: $("averato-notify").checked }, person = $("averato-person").value.trim();
+    if (person) body.person = person;
+    api("POST", V + "/averato-keys", body).then(function (x) {
+      var box = clear($("averato-shown"));
+      box.appendChild(el("p", { text: "Paired (" + x.paired.id + "). The companion, eagent-peer, carries the chat: while it runs, " +
+                                     "this instance shows as online in the messenger." }));
+      $("averato-code").value = "";
+      return loadAverato();
+    }, fail);
+  }
+
   // -- start ----------------------------------------------------------------------------
   function init() {
     if (!id) { fail("No instance given: open it from the dashboard (instance.html?id=…)."); return; }
@@ -286,13 +336,16 @@
     });
     $("doc-search").addEventListener("submit", function (e) { e.preventDefault(); var q = $("doc-q").value.trim(); if (q) searchDocs(q); });
     $("doc-upload").addEventListener("submit", function (e) { e.preventDefault(); var f = $("doc-file").files[0]; if (f) upload(f); });
+    $("averato-new").addEventListener("submit", function (e) { e.preventDefault(); newAverato(); });
+    $("averato-pair").addEventListener("submit", function (e) { e.preventDefault(); pairAverato(); });
     $("golden-run").addEventListener("click", function () {
       var b = $("golden-run"); b.disabled = true; b.textContent = "Running…";
       api("POST", V + "/golden/run").then(loadGolden, fail).then(function () { b.disabled = false; b.textContent = "Run now"; });
     });
     api("GET", V).then(function (o) {
       ok(); header(o);
-      return Promise.all([loadMetrics(), loadDocs(), loadFollowups(), loadProcedures(), loadGolden(), loadHistory()]);
+      return Promise.all([loadMetrics(), loadDocs(), loadFollowups(), loadProcedures(), loadGolden(), loadHistory(),
+                          loadAverato()]);
     }, function (e) { fail(e.status === 404 ? "No instance " + id + "." : e); });
     setInterval(function () { if (P) loadMetrics(); }, 30000);
   }

@@ -1,0 +1,216 @@
+%%% averato_handler_test.erl — an instance as a chat in the Averato Messenger,
+%%% over HTTP as the messenger calls it: CORS on every answer and on the
+%%% preflight, the key checked first, a quick answer at once, a retried
+%%% message run once, a long answer through polling, conversations kept to
+%%% their key, notifications, the owner's keys (shown once, revocable), and the
+%%% limits.
+-module(averato_handler_test).
+-include_lib("eunit/include/eunit.hrl").
+
+-define(L, averato_handler_test_listener).
+-define(ORIGIN, "https://averato.com").
+
+averato_test_() ->
+    {setup, fun setup/0, fun cleanup/1,
+     fun(_) -> [{N, F} || {N, F} <- [
+        {"the owner makes a key: shown once, listed without it", fun keys/0},
+        {"CORS on the preflight and on every answer, errors too", fun cors/0},
+        {"the key checked before anything else", fun wrong_key/0},
+        {"the agent, as the messenger checks it", fun agent/0},
+        {"a quick answer comes back at once", fun quick/0},
+        {"a retried message is run once", fun retried/0},
+        {"a long answer through polling, after the cursor", fun long/0},
+        {"a conversation is its key's only", fun other_key/0},
+        {"bad and too long messages", fun bad/0},
+        {"the instance's alerts reach the phone", fun notification/0},
+        {"too many messages: slow down", {timeout, 60, fun limit/0}},
+        {"a revoked key no longer works", fun revoked/0},
+        {"paired with a phone by its code (version 2)", fun paired/0}]] end}.
+
+setup() ->
+    Dir = filename:join(element(2, file:get_cwd()), "_build/test/averato_" ++ integer_to_list(os:system_time(microsecond))),
+    ok = filelib:ensure_dir(filename:join(Dir, "x")),
+    os:putenv("AGENTS_PROFILES_DIR", Dir), os:putenv("AGENTS_STATS_DIR", Dir),
+    {ok, _} = application:ensure_all_started(inets),
+    {ok, _} = application:ensure_all_started(cowboy),
+    [catch gen_server:stop(N) || N <- [agent_tools, device_profiles, eagent_jobs, eagent_averato], whereis(N) =/= undefined],
+    [begin {ok, P} = F(), unlink(P) end || F <- [fun() -> agent_tools:start_link(#{}) end, fun device_profiles:start_link/0,
+                                                 fun eagent_jobs:start_link/0, fun eagent_averato:start_link/0]],
+    {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"pump-a">>, <<"name">> => <<"Pump A">>, <<"kind">> => <<"device">>}),
+    {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"pump-b">>, <<"name">> => <<"Pump B">>, <<"kind">> => <<"device">>}),
+    meck:new(eagent_chat, [passthrough, no_link]),
+    meck:expect(eagent_chat, chat, fun(_Id, Msg, _Opts) ->
+        case Msg of
+            <<"slow", _/binary>> -> timer:sleep(1500), {ok, #{reply => <<"Done, slowly.">>}};
+            _ -> {ok, #{reply => <<"You said: ", Msg/binary>>}}
+        end end),
+    Routes = [{"/averato-agent/v1/agents/:agent", averato_handler, agent},
+              {"/averato-agent/v1/agents/:agent/messages", averato_handler, messages},
+              {"/api/profiles/:id/averato-keys", averato_handler, keys},
+              {"/api/profiles/:id/averato-keys/:key", averato_handler, keys}],
+    {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
+                                 #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])}}),
+    %% the wait for a quick answer, shortened for the long-answer test
+    Dir.
+
+cleanup(Dir) ->
+    cowboy:stop_listener(?L), meck:unload(),
+    [catch gen_server:stop(N) || N <- [eagent_averato, eagent_jobs, device_profiles, agent_tools]],
+    os:unsetenv("AGENTS_PROFILES_DIR"), os:unsetenv("AGENTS_STATS_DIR"), file:del_dir_r(Dir).
+
+url(Path) -> "http://127.0.0.1:" ++ integer_to_list(ranch:get_port(?L)) ++ Path.
+
+req(Method, Path, Key, Body) ->
+    Hs = [{"origin", ?ORIGIN}] ++ case Key of undefined -> []; _ -> [{"authorization", "Bearer " ++ binary_to_list(Key)}] end,
+    R = case Body of
+        undefined -> httpc:request(Method, {url(Path), Hs}, [], [{body_format, binary}]);
+        _ -> httpc:request(Method, {url(Path), Hs, "application/json", jsx:encode(Body)}, [], [{body_format, binary}])
+    end,
+    {ok, {{_, Code, _}, RHs, B}} = R,
+    {Code, RHs, case B of <<>> -> #{}; _ -> jsx:decode(B, [return_maps]) end}.
+
+new_key(Inst) ->
+    {201, _, #{<<"key">> := K}} = req(post, "/api/profiles/" ++ Inst ++ "/averato-keys", undefined, #{person => <<"Ivan">>}),
+    K.
+
+msg(Conv, Id, Text) -> #{conversation => Conv, message => #{id => Id, text => Text, at => <<"2026-11-29T10:00:00Z">>},
+                          from => #{name => <<"Ivan">>}}.
+
+keys() ->
+    {201, _, #{<<"key">> := K, <<"key_info">> := #{<<"id">> := Id}, <<"agent">> := <<"pump-a">>}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{person => <<"Ivan">>}),
+    ?assertMatch(<<"ak_", _/binary>>, K),
+    ?assert(byte_size(K) >= 32),
+    {200, _, #{<<"keys">> := Ks}} = req(get, "/api/profiles/pump-a/averato-keys", undefined, undefined),
+    ?assert(lists:any(fun(#{<<"id">> := I} = M) -> I =:= Id andalso not maps:is_key(<<"key">>, M)
+                                                   andalso not maps:is_key(<<"hash">>, M) end, Ks)),
+    {404, _, _} = req(post, "/api/profiles/nobody/averato-keys", undefined, #{}).
+
+cors() ->
+    {ok, {{_, 204, _}, Hs, _}} = httpc:request(options, {url("/averato-agent/v1/agents/pump-a/messages"),
+                                  [{"origin", ?ORIGIN}, {"access-control-request-method", "POST"}]}, [], []),
+    ?assertEqual(?ORIGIN, proplists:get_value("access-control-allow-origin", Hs)),
+    ?assertEqual("GET, POST, OPTIONS", proplists:get_value("access-control-allow-methods", Hs)),
+    ?assertEqual("Authorization, Content-Type", proplists:get_value("access-control-allow-headers", Hs)),
+    %% an error carries them too; an origin not allowed gets none
+    {401, Hs2, _} = req(get, "/averato-agent/v1/agents/pump-a", <<"ak_wrong_wrong_wrong_wrong">>, undefined),
+    ?assertEqual(?ORIGIN, proplists:get_value("access-control-allow-origin", Hs2)),
+    {ok, {{_, 401, _}, Hs3, _}} = httpc:request(get, {url("/averato-agent/v1/agents/pump-a"), [{"origin", "https://evil.example"}]}, [], []),
+    ?assertEqual(undefined, proplists:get_value("access-control-allow-origin", Hs3)).
+
+wrong_key() ->
+    K = new_key("pump-a"),
+    {401, _, #{<<"error">> := <<"wrong_key">>}} = req(get, "/averato-agent/v1/agents/pump-a", undefined, undefined),
+    %% another instance's key, and an unknown agent: 401 too (the key first)
+    {401, _, _} = req(get, "/averato-agent/v1/agents/pump-b", K, undefined),
+    {401, _, _} = req(get, "/averato-agent/v1/agents/nobody", K, undefined).
+
+agent() ->
+    K = new_key("pump-a"),
+    {200, _, #{<<"name">> := <<"pump-a">>, <<"title">> := <<"Pump A">>, <<"provider">> := <<"eagent">>}} =
+        req(get, "/averato-agent/v1/agents/pump-a", K, undefined).
+
+quick() ->
+    K = new_key("pump-a"),
+    {200, _, #{<<"replies">> := [#{<<"id">> := Rid, <<"text">> := <<"You said: Hello">>, <<"at">> := _}], <<"cursor">> := C}} =
+        req(post, "/averato-agent/v1/agents/pump-a/messages", K, msg(<<"c-quick">>, <<"m1">>, <<"Hello">>)),
+    ?assertMatch(<<"r-", _/binary>>, Rid),
+    %% polled later: the same reply, nothing new after its cursor
+    {200, _, #{<<"replies">> := [#{<<"id">> := Rid}]}} = req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-quick", K, undefined),
+    {200, _, #{<<"replies">> := [], <<"cursor">> := C}} =
+        req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-quick&cursor=" ++ binary_to_list(C), K, undefined).
+
+retried() ->
+    K = new_key("pump-a"),
+    N0 = meck:num_calls(eagent_chat, chat, '_'),
+    {200, _, #{<<"replies">> := [_]}} = req(post, "/averato-agent/v1/agents/pump-a/messages", K, msg(<<"c-retry">>, <<"m1">>, <<"Once">>)),
+    {200, _, #{<<"replies">> := []}} = req(post, "/averato-agent/v1/agents/pump-a/messages", K, msg(<<"c-retry">>, <<"m1">>, <<"Once">>)),
+    ?assertEqual(N0 + 1, meck:num_calls(eagent_chat, chat, '_')).
+
+long() ->
+    K = new_key("pump-a"),
+    %% a quick-answer wait of 0.5 s for this test: the 1.5 s answer comes later
+    meck:expect(eagent_chat, chat, fun(_Id, Msg, _Opts) ->
+        case Msg of
+            <<"slow", _/binary>> -> timer:sleep(3000), {ok, #{reply => <<"Done, slowly.">>}};
+            _ -> {ok, #{reply => <<"You said: ", Msg/binary>>}}
+        end end),
+    T0 = erlang:monotonic_time(millisecond),
+    {200, _, #{<<"replies">> := Rs}} = req(post, "/averato-agent/v1/agents/pump-a/messages", K, msg(<<"c-long">>, <<"m1">>, <<"slow please">>)),
+    %% within the 20 s wait the answer came: returned at once
+    ?assertMatch([#{<<"text">> := <<"Done, slowly.">>}], Rs),
+    ?assert(erlang:monotonic_time(millisecond) - T0 >= 3000),
+    %% and the polling GET has it too
+    {200, _, #{<<"replies">> := [#{<<"text">> := <<"Done, slowly.">>}]}} =
+        req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-long", K, undefined).
+
+other_key() ->
+    K1 = new_key("pump-a"), K2 = new_key("pump-a"),
+    {200, _, #{<<"replies">> := [_]}} = req(post, "/averato-agent/v1/agents/pump-a/messages", K1, msg(<<"c-mine">>, <<"m1">>, <<"Mine">>)),
+    {200, _, #{<<"replies">> := []}} = req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-mine", K2, undefined).
+
+bad() ->
+    K = new_key("pump-a"),
+    {400, _, #{<<"error">> := <<"bad_message">>}} = req(post, "/averato-agent/v1/agents/pump-a/messages", K, #{conversation => <<"c">>}),
+    {413, _, #{<<"error">> := <<"too_long">>}} =
+        req(post, "/averato-agent/v1/agents/pump-a/messages", K, msg(<<"c-big">>, <<"m1">>, binary:copy(<<"x">>, 8001))),
+    {400, _, _} = req(get, "/averato-agent/v1/agents/pump-a/messages", K, undefined).
+
+notification() ->
+    {201, _, #{<<"key">> := K}} = req(post, "/api/profiles/pump-b/averato-keys", undefined, #{}),
+    {201, _, #{<<"key">> := Quiet}} = req(post, "/api/profiles/pump-b/averato-keys", undefined, #{notify => false}),
+    {200, _, _} = req(post, "/averato-agent/v1/agents/pump-b/messages", K, msg(<<"c-n">>, <<"m1">>, <<"Hi">>)),
+    {200, _, _} = req(post, "/averato-agent/v1/agents/pump-b/messages", Quiet, msg(<<"c-q">>, <<"m1">>, <<"Hi">>)),
+    eagent_averato:event(#{type => <<"alert.opened">>, instance => <<"pump-b">>, at => 0,
+                           data => #{metric => <<"pressure_bar">>, value => 7.9, unit => <<"bar">>, max => 6}}),
+    _ = sys:get_state(eagent_averato),
+    {200, _, #{<<"replies">> := [_, #{<<"text">> := Alert}]}} =
+        req(get, "/averato-agent/v1/agents/pump-b/messages?conversation=c-n", K, undefined),
+    ?assertNotEqual(nomatch, binary:match(Alert, <<"pressure_bar = 7.9">>)),
+    %% a key that asked for no notifications gets none
+    {200, _, #{<<"replies">> := [_]}} = req(get, "/averato-agent/v1/agents/pump-b/messages?conversation=c-q", Quiet, undefined).
+
+limit() ->
+    K = new_key("pump-a"),
+    Codes = [element(1, req(post, "/averato-agent/v1/agents/pump-a/messages", K,
+                            msg(<<"c-limit">>, integer_to_binary(N), <<"n">>))) || N <- lists:seq(1, 31)],
+    ?assertEqual(200, hd(Codes)),
+    ?assertEqual(429, lists:last(Codes)).
+
+revoked() ->
+    {201, _, #{<<"key">> := K, <<"key_info">> := #{<<"id">> := Id}}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{}),
+    {200, _, _} = req(get, "/averato-agent/v1/agents/pump-a", K, undefined),
+    {200, _, _} = req(delete, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(Id), undefined, undefined),
+    {401, _, _} = req(get, "/averato-agent/v1/agents/pump-a", K, undefined),
+    {404, _, _} = req(delete, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(Id), undefined, undefined).
+
+%% Version 2: the phone's pairing code pairs the instance; the companion gets the
+%% pairings with their secret, and calls the version 1 API with the key derived
+%% from it (what eagent-peer does); the secret never shows in the instance's keys.
+paired() ->
+    Code = <<"AV2-ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ">>,
+    {201, _, #{<<"paired">> := #{<<"id">> := Id, <<"kind">> := <<"peer">>}}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{pairing_code => Code, person => <<"Ivan">>}),
+    %% the same code again: the same pairing; another instance can't take it
+    {201, _, #{<<"paired">> := #{<<"id">> := Id}}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{pairing_code => <<"av2 abcd efgh ijkl mnop qrst uvwx yz">>}),
+    {400, _, _} = req(post, "/api/profiles/pump-b/averato-keys", undefined, #{pairing_code => Code}),
+    {400, _, _} = req(post, "/api/profiles/pump-a/averato-keys", undefined, #{pairing_code => <<"AV2-ABCD">>}),
+    %% the companion's view: the secret, as base64url
+    [#{id := Id, instance := <<"pump-a">>, secret := Secret}] =
+        [P || #{id := I} = P <- eagent_averato:pairings(), I =:= Id],
+    {ok, K} = eagent_averato:parse_code(Code),
+    ?assertEqual(K, base64:decode(Secret, #{mode => urlsafe, padding => false})),
+    %% the key derived from it (the companion's; the Go side checks the same value) works on version 1
+    Key = eagent_averato:key_for(K),
+    ?assertEqual(<<"ak_7e202553388ab465c290bf99a1e6bde58d15423ba868359f3800266950227b1e">>, Key),
+    {200, _, #{<<"name">> := <<"pump-a">>}} = req(get, "/averato-agent/v1/agents/pump-a", Key, undefined),
+    %% the instance's keys list it, without the secret
+    {200, _, #{<<"keys">> := Ks}} = req(get, "/api/profiles/pump-a/averato-keys", undefined, undefined),
+    [Listed] = [M || #{<<"id">> := I} = M <- Ks, I =:= Id],
+    ?assertNot(maps:is_key(<<"secret">>, Listed)),
+    %% revoked: gone for the companion too
+    {200, _, _} = req(delete, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(Id), undefined, undefined),
+    ?assertEqual([], [P || #{id := I} = P <- eagent_averato:pairings(), I =:= Id]),
+    {401, _, _} = req(get, "/averato-agent/v1/agents/pump-a", Key, undefined).

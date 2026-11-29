@@ -1,5 +1,5 @@
 # eagent — one rebar3 umbrella (apps/*)
-.PHONY: compile run test eunit ct check ci smoke docker-build test-sandbox test-browser sandbox-root clean upgrade code-mcp
+.PHONY: compile run test eunit ct check ci smoke docker-build test-sandbox test-browser sandbox-root clean upgrade code-mcp peer-test
 
 compile:
 	rebar3 compile
@@ -83,3 +83,8 @@ code-mcp: compile
 
 clean:
 	rebar3 clean
+
+## The Averato companion's Go tests (tools/peer), in a Go container: no Go needed here
+peer-test:
+	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOMODCACHE=/tmp/gomod \
+	  -v $(CURDIR)/tools/peer:/src -w /src golang:1.24-alpine sh -c 'go vet ./... && go test ./...'

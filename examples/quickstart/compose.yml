@@ -32,6 +32,22 @@ services:
       LLM_MODEL: ${LLM_MODEL:-qwen2.5-3b-instruct}
       MQTT_ENABLED: "false"
     volumes: ["data:/data"]
+  # Chat with your instances from your phone, in the Averato Messenger, with no public address: the companion
+  # carries the chat over a direct, encrypted WebRTC connection (tools/peer). Opt in:
+  #   docker compose --profile averato up -d
+  # then pair an instance with the code the messenger shows (On my computer): /averato pair <code> in the prompt.
+  peer:
+    profiles: ["averato"]
+    build: ../../tools/peer
+    depends_on: [eagent]
+    # the host's network: its IPv6 and no extra NAT, so the phone can reach it directly (Linux; with Docker
+    # Desktop, run eagent-peer on the host instead)
+    network_mode: host
+    environment:
+      EAGENT_URL: http://127.0.0.1:${EAGENT_PORT:-8080}
+      EAGENT_API_TOKEN: ${EAGENT_API_TOKEN:?set EAGENT_API_TOKEN in .env}
+      AVERATO_RV_URL: ${AVERATO_RV_URL:-wss://averato.com/ws/rv}
+    restart: unless-stopped
 volumes:
   models: {}
   data: {}

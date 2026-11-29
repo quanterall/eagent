@@ -47,6 +47,21 @@
     <div id="followups"></div>
   </section>
 
+  <section class="card" id="averato-card">
+    <div class="chart-head"><h2>Connect to Averato Messenger <span class="dim">chat with this instance from your phone; its alerts and approvals come there too</span></h2></div>
+    <div id="averato-keys"></div>
+    <form id="averato-new" class="inline-form">
+      <input type="text" id="averato-person" maxlength="64" placeholder="Whose phone, e.g. Ivan">
+      <label><input type="checkbox" id="averato-notify" checked> alerts and approvals as messages</label>
+      <button type="submit">New key</button>
+    </form>
+    <form id="averato-pair" class="inline-form">
+      <input type="text" id="averato-code" placeholder="Or, on your own computer: the pairing code from On my computer (AV2-…)">
+      <button type="submit">Pair</button>
+    </form>
+    <div id="averato-shown"></div>
+  </section>
+
   <div class="grid two">
     <section class="card" id="procedures-card">
       <div class="chart-head"><h2>Procedures <span class="dim">answers it learned to give without the model</span></h2></div>

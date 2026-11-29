@@ -2,6 +2,9 @@
 """One card through eagent as a developer: locate, edit, check by program, commit by program.
 
     ./run_card.py card.md --name tank-drain
+    ./run_card.py next-card.md --name tank-drain --continue     # a further card on the same project
+    ./run_card.py card.md --name nn --project ../neural-network/project   # another project
+    ./run_card.py card.md --name nn --tests card_test.erl    # the card's tests, given: eagent makes them pass
 
 Needs the quickstart running with this example's overlay (see README.md). Python's standard library only.
 
@@ -41,11 +44,18 @@ DONE = {"type": "object", "required": ["done"], "properties": {"done": {"type": 
 
 
 def env():
+    """The quickstart's .env; EAGENT_URL and EAGENT_API_TOKEN in the environment take precedence."""
     e = {}
-    for line in open(os.path.join(QS, ".env")):
-        if "=" in line and not line.startswith("#"):
-            k, v = line.strip().split("=", 1)
-            e[k] = v
+    path = os.path.join(QS, ".env")
+    if os.path.exists(path):
+        for line in open(path):
+            if "=" in line and not line.startswith("#"):
+                k, v = line.strip().split("=", 1)
+                e[k] = v
+    if os.environ.get("EAGENT_API_TOKEN"):
+        e["EAGENT_API_TOKEN"] = os.environ["EAGENT_API_TOKEN"]
+    if "EAGENT_API_TOKEN" not in e:
+        sys.exit("no token: start the quickstart (its .env), or set EAGENT_API_TOKEN")
     return e
 
 
@@ -79,12 +89,23 @@ def git(work, *args):
     return subprocess.run(["git", "-C", work] + list(args), capture_output=True, text=True)
 
 
-def check(card):
-    """The program's own check: the project's tests, in eagent's container."""
-    r = subprocess.run(COMPOSE + ["exec", "-T", "eagent", "sh", "-c", "cd /work/%s && rebar3 eunit 2>&1" % card],
-                       cwd=QS, capture_output=True, text=True, timeout=900)
+def check(card, where="quickstart"):
+    """The program's own check: the project's tests, in eagent's container (or here, with --check local)."""
+    if where == "local":
+        # its own build directory: the project's _build is eagent's container user's, which this one can't write
+        r = subprocess.run(["rebar3", "eunit"], cwd=os.path.join(HERE, "work", card),
+                           env=dict(os.environ, REBAR_BASE_DIR=local_build(card)),
+                           capture_output=True, text=True, timeout=900)
+    else:
+        r = subprocess.run(COMPOSE + ["exec", "-T", "eagent", "sh", "-c", "cd /work/%s && rebar3 eunit 2>&1" % card],
+                           cwd=QS, capture_output=True, text=True, timeout=900)
     out = r.stdout + r.stderr
     return r.returncode == 0 and re.search(r"\b0 failures\b", out) is not None, out[-4000:]
+
+
+def local_build(card):
+    """Where --check local builds the card's project (outside work/<card>)."""
+    return os.path.join(HERE, "work", "." + card + "-build")
 
 
 def main():
@@ -92,6 +113,14 @@ def main():
     ap.add_argument("card")
     ap.add_argument("--name", required=True, help="the card's name: lower-case letters, digits, - and _")
     ap.add_argument("--fixes", type=int, default=3)
+    ap.add_argument("--project", default=os.path.join(HERE, "sample"), help="the project to start from (default: sample)")
+    ap.add_argument("--continue", dest="cont", action="store_true",
+                    help="carry on in work/<name> as the previous card left it")
+    ap.add_argument("--tests", action="append", default=[],
+                    help="an eunit file that comes with the card: put in test/ before eagent starts, and put back "
+                         "as given before every check, so the card's tests are these (repeatable)")
+    ap.add_argument("--check", choices=["quickstart", "local"], default="quickstart",
+                    help="where the tests run: in the quickstart's eagent container, or on this machine")
     a = ap.parse_args()
     if not re.fullmatch(r"[a-z0-9_-]+", a.name):
         sys.exit("--name: lower-case letters, digits, - and _ only")
@@ -101,16 +130,28 @@ def main():
 
     # the card's own copy of the project, in git, writable by eagent's container user
     work = os.path.join(HERE, "work", a.name)
-    shutil.rmtree(work, ignore_errors=True)
-    shutil.copytree(os.path.join(HERE, "sample"), work)
-    os.makedirs(os.path.join(work, ".eagent"))
-    json.dump({"compile": "rebar3 compile", "test": "rebar3 eunit"}, open(os.path.join(work, ".eagent", "commands.json"), "w"))
-    open(os.path.join(work, ".gitignore"), "w").write("_build/\n.eagent/\n")
-    git(work, "init", "-q")
-    git(work, "add", "-A")
-    git(work, "-c", "user.name=example", "-c", "user.email=example@example.com", "commit", "-qm", "the project")
+    if a.cont and os.path.isdir(os.path.join(work, ".git")):
+        print("continuing in", work)
+    else:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.copytree(a.project, work)
+        os.makedirs(os.path.join(work, ".eagent"))
+        json.dump({"compile": "rebar3 compile", "test": "rebar3 eunit"}, open(os.path.join(work, ".eagent", "commands.json"), "w"))
+        open(os.path.join(work, ".gitignore"), "w").write("_build/\n.eagent/\n")
+        git(work, "init", "-q")
+        git(work, "add", "-A")
+        git(work, "-c", "user.name=example", "-c", "user.email=example@example.com", "commit", "-qm", "the project")
+    given = [(t, os.path.join(work, "test", os.path.basename(t))) for t in a.tests]
+
+    def put_tests():
+        for src, dst in given:
+            shutil.copyfile(src, dst)
+    put_tests()
     subprocess.run(["chmod", "-R", "a+rwX", os.path.join(HERE, "work")])
     t0 = time.time()
+    if given:
+        card += "\n\nThe card's tests are given: %s. Make them pass; don't change them.\n" % ", ".join(
+            "test/" + os.path.basename(t) for t, _ in given)
 
     plan = ea.job("The card:\n%s\nFind where this change goes (outline, read_function, read). Change nothing yet. "
                   "Answer with the locations to change, in order: the file and the change there." % card, a.name, LOCATE)
@@ -125,7 +166,8 @@ def main():
         print("edit %d: %s" % (i + 1, (d or {}).get("done")))
 
     for n in range(a.fixes + 1):
-        ok, out = check(a.name)
+        put_tests()                                     # the card's tests as given, whatever was edited
+        ok, out = check(a.name, a.check)
         print("check %d: %s" % (n, "passed" if ok else "FAILED"))
         if ok or n == a.fixes:
             break
@@ -138,6 +180,7 @@ def main():
     print("\n%s in %d s; the change:\n" % ("PASSED" if ok else "FAILED", time.time() - t0))
     print(git(work, "show", "--stat", "--format=", "HEAD").stdout)
     print(git(work, "show", "--format=", "HEAD", "--", "src").stdout)
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

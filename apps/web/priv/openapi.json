@@ -4683,6 +4683,257 @@
      }
     }
    }
+  },
+  "/api/v1/instances/{id}/averato-keys": {
+   "parameters": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "Its keys for the Averato Messenger (never the keys themselves)",
+    "tags": [
+     "averato"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "keys": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "instance": {
+              "type": "string"
+             },
+             "person": {
+              "type": "string"
+             },
+             "notify": {
+              "type": "boolean"
+             },
+             "created_at": {
+              "type": "integer"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "post": {
+    "summary": "A new key for the Averato Messenger (shown once), or a pairing with a phone's code",
+    "tags": [
+     "averato"
+    ],
+    "x-eagent-scope": "client",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "person": {
+          "type": "string",
+          "description": "whose phone"
+         },
+         "notify": {
+          "type": "boolean",
+          "description": "alerts and approvals as messages (default true)"
+         },
+         "pairing_code": {
+          "type": "string",
+          "description": "the code the messenger shows under On my computer (AV2-…): pairs this instance with that phone (protocol version 2) instead of making a key"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "key_info": {
+           "type": "object",
+           "properties": {
+            "id": {
+             "type": "string"
+            },
+            "instance": {
+             "type": "string"
+            },
+            "person": {
+             "type": "string"
+            },
+            "notify": {
+             "type": "boolean"
+            },
+            "created_at": {
+             "type": "integer"
+            }
+           }
+          },
+          "agent": {
+           "type": "string"
+          },
+          "service_address": {
+           "type": "string",
+           "nullable": true
+          },
+          "note": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/averato-keys/{key_id}": {
+   "parameters": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "key_id",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "delete": {
+    "summary": "Revoke an Averato key, and its conversations",
+    "tags": [
+     "averato"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "revoked": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/averato/pairings": {
+   "get": {
+    "summary": "Every pairing with its secret, for the companion (eagent-peer)",
+    "tags": [
+     "averato"
+    ],
+    "x-eagent-scope": "operator",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "pairings": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "instance": {
+              "type": "string"
+             },
+             "secret": {
+              "type": "string",
+              "description": "the pairing secret K, base64url"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
   }
  },
  "components": {

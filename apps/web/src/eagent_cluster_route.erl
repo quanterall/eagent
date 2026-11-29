@@ -25,7 +25,8 @@
 -include_lib("kernel/include/logger.hrl").
 
 -define(MAX_BODY, 16 * 1024 * 1024).
--define(FORWARDED_HEADERS, [<<"authorization">>, <<"cookie">>, <<"a2a-version">>, <<"a2a-extensions">>, <<"accept">>]).
+-define(FORWARDED_HEADERS, [<<"authorization">>, <<"cookie">>, <<"a2a-version">>, <<"a2a-extensions">>, <<"accept">>,
+                            <<"origin">>]).
 -define(TIMEOUT_MS, 1800000).            %% a held-open chat may take 25 minutes
 
 execute(Req, Env) ->
@@ -114,6 +115,7 @@ target(Method, Req) ->
           when D =/= <<"index">>, D =/= <<"ingest">>, D =/= <<"search">>, D =/= <<"domains">> -> domain(D);
         [<<"api">>, <<"eagents">>, <<"monitor">>, Id, <<"check">>] -> instance(Method, Id, [check], Req);
         [<<"a2a">>, Id | _] -> instance(Method, Id, [a2a], Req);
+        [<<"averato-agent">>, <<"v1">>, <<"agents">>, Id | _] -> instance(Method, Id, [averato], Req);
         [<<"api">>, <<"eagents">>, <<"runs">>] ->
             case proplists:get_value(<<"instance">>, cowboy_req:parse_qs(Req)) of
                 I when is_binary(I), I =/= <<>> -> instance(Method, I, [runs], Req);
@@ -168,7 +170,9 @@ forward(Node, Url, Req0, Created, Read) ->
         {ok, {{_, Code, _}, RHs, RBody}} ->
             Code < 300 andalso Created =/= none andalso eagent_cluster:note_instance(Node, Created),
             Keep = maps:from_list([{list_to_binary(K), list_to_binary(V)} || {K, V} <- RHs,
-                                   lists:member(K, ["content-type", "deprecation", "retry-after", "location"])]),
+                                   lists:member(K, ["content-type", "deprecation", "retry-after", "location",
+                                                    "access-control-allow-origin", "access-control-allow-methods",
+                                                    "access-control-allow-headers", "vary"])]),
             {stop, cowboy_req:reply(Code, Keep#{<<"x-eagent-node">> => atom_to_binary(Node)}, RBody, Req)};
         {error, Why} ->
             ?LOG_WARNING("[CLUSTER] forwarding to ~s failed: ~0p", [Node, Why]),
