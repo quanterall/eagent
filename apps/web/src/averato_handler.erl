@@ -36,6 +36,7 @@
 -define(MAX_BODY, 64_000).
 -define(POSTS_PER_MIN, 30).
 -define(GETS_PER_MIN, 120).
+-define(MARKET_PER_MIN, 600).      %% market frames: no model call, and a deal sends many
 -define(RATE, averato_rate).
 
 init(Req0, pairings) ->
@@ -61,6 +62,154 @@ init(Req0, keys) ->
         _ -> json(405, #{error => <<"method not allowed">>}, Req0)
     end,
     {ok, Req, keys};
+%% The instance's membership of the agent network (formats v0.2 §2.5), for
+%% its owner: GET what is kept; PUT the operator's parts (grant, operator,
+%% attestations, feeds), checked before they are kept.
+init(Req0, membership_admin) ->
+    Id = cowboy_req:binding(id, Req0),
+    Req = case cowboy_req:method(Req0) of
+        <<"GET">> ->
+            case catch eagent_membership:current(Id) of
+                {ok, B} -> json(200, #{member => true, bundle => B,
+                                       %% what runs out, and when (eagent_upkeep)
+                                       upkeep => case catch eagent_upkeep:status(Id) of M when is_map(M) -> M; _ -> null end}, Req0);
+                none ->
+                    %% not a member yet: who the agent is, for its operator's grant
+                    case catch eagent_membership:instance_key(Id) of
+                        {ok, Pub, _} -> json(200, #{member => false, agent => eagent_membership:party(Pub)}, Req0);
+                        _ -> json(200, #{member => false}, Req0)
+                    end;
+                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, Req0)
+            end;
+        <<"PUT">> ->
+            case cowboy_req:read_body(Req0, #{length => 400000}) of
+                {ok, Body, R1} ->
+                    case catch eagent_membership:store(Id, json:decode(Body)) of
+                        ok -> json(200, #{stored => true}, R1);
+                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                        Other -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, membership_admin};
+init(Req0, witness_admin) ->
+    %% the operator's witness delegation, for the companion to hand to the phone (2.3 §8.5)
+    Id = cowboy_req:binding(id, Req0),
+    Req = case cowboy_req:method(Req0) of
+        <<"GET">> ->
+            case catch eagent_membership:witness(Id) of
+                {ok, W} -> json(200, #{witness => W}, Req0);
+                _ -> json(200, #{witness => null}, Req0)
+            end;
+        <<"PUT">> ->
+            case cowboy_req:read_body(Req0, #{length => 40000}) of
+                {ok, Body, R1} ->
+                    case catch eagent_membership:set_witness(Id, json:decode(Body)) of
+                        ok -> json(200, #{stored => true}, R1);
+                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                        Other -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, witness_admin};
+init(Req0, public_profile_admin) ->
+    %% the owner's choice of what the agent shows when it is published (D1)
+    Id = cowboy_req:binding(id, Req0),
+    Req = case cowboy_req:method(Req0) of
+        <<"GET">> ->
+            case catch eagent_membership:public_profile(Id) of
+                {ok, P} -> json(200, #{public_profile => P}, Req0);
+                _ -> json(200, #{public_profile => null}, Req0)
+            end;
+        <<"PUT">> ->
+            case cowboy_req:read_body(Req0, #{length => 20000}) of
+                {ok, Body, R1} ->
+                    case catch eagent_membership:set_public_profile(Id, json:decode(Body)) of
+                        ok -> json(200, #{stored => true}, R1);
+                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                        Other -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, public_profile_admin};
+init(Req0, market_admin) ->
+    %% the owner: the offers forwarded to the agent, its purchases, and buying
+    %% one (eagent_market:buy/3, within the agent's grant and budget)
+    Id = cowboy_req:binding(id, Req0),
+    Req = case {cowboy_req:method(Req0), cowboy_req:binding(what, Req0)} of
+        {<<"GET">>, undefined} ->
+            Offers = maps:fold(fun(Sha, #{<<"offer">> := #{<<"body">> := T}} = O, A) ->
+                                   [#{offer_sha256 => Sha, terms => T, from_name => maps:get(<<"from_name">>, O, null),
+                                      via => case maps:get(<<"relay">>, O, null) of null -> null; R -> maps:get(<<"relay_id">>, R) end}
+                                    | A] end, [], catch_map(fun() -> eagent_market:offers(Id) end)),
+            json(200, #{offers => Offers, purchases => catch_map(fun() -> eagent_market:purchases(Id) end),
+                        deals => catch_map(fun() -> eagent_market:deals(Id) end)}, Req0);
+        {<<"POST">>, <<"decide">>} ->
+            %% the owner's judgement on one of the agent's deals
+            case cowboy_req:read_body(Req0, #{length => 10000}) of
+                {ok, Body, R1} ->
+                    case catch json:decode(Body) of
+                        #{<<"deal">> := Ref, <<"decision">> := W} when is_binary(Ref), is_binary(W) ->
+                            case catch eagent_market:decide(Id, Ref, W) of
+                                {ok, Step} -> json(200, #{asked => Step}, R1);
+                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                            end;
+                        _ -> json(400, #{error => <<"deal and decision (release, refund, dispute, cancel)">>}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        {<<"POST">>, <<"sell">>} ->
+            case cowboy_req:read_body(Req0, #{length => 20000}) of
+                {ok, Body, R1} ->
+                    case catch json:decode(Body) of
+                        #{<<"terms">> := T, <<"days">> := D} when is_map(T), is_integer(D) ->
+                            case catch eagent_market:sell(Id, T, D) of
+                                {ok, #{offer_sha256 := Sha}} -> json(200, #{sent => true, offer_sha256 => Sha}, R1);
+                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                            end;
+                        _ -> json(400, #{error => <<"terms and days">>}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        {<<"POST">>, <<"buy">>} ->
+            case cowboy_req:read_body(Req0, #{length => 10000}) of
+                {ok, Body, R1} ->
+                    case catch json:decode(Body) of
+                        #{<<"offer_sha256">> := Sha, <<"quantity">> := Q} when is_binary(Sha), is_integer(Q) ->
+                            case catch eagent_market:buy(Id, Sha, Q) of
+                                {ok, #{deal_ref := Ref}} -> json(200, #{sent => true, deal_ref => Ref}, R1);
+                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                            end;
+                        _ -> json(400, #{error => <<"offer_sha256 and quantity">>}, R1)
+                    end;
+                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
+            end;
+        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, market_admin};
+init(Req0, publication_admin) ->
+    %% what the owner hands to an index (formats v0.2 §2.6); eagent itself
+    %% sends nothing anywhere
+    Id = cowboy_req:binding(id, Req0),
+    Req = case cowboy_req:method(Req0) of
+        <<"GET">> ->
+            case catch eagent_membership:publication(Id) of
+                {ok, P} -> json(200, P, Req0);
+                none -> json(404, #{error => <<"not a member, or no public profile">>}, Req0);
+                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, Req0)
+            end;
+        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, publication_admin};
 init(Req0, State) ->
     Cors = cors(Req0),
     Req = case cowboy_req:method(Req0) of
@@ -77,7 +226,8 @@ serve(M, What, Cors, Req0) ->
         error ->
             err(401, <<"wrong_key">>, <<"The access key is not right.">>, Cors, Req0);
         {ok, #{id := KeyId} = Key} ->
-            case limited(KeyId, M) of
+            %% POSTs to messages are counted once their type is known (chat or market)
+            case What =/= messages andalso limited(KeyId, M) of
                 true -> err(429, <<"slow_down">>, <<"Too many requests; try again in a minute.">>, Cors, Req0);
                 false ->
                     case catch device_profiles:get_profile(Agent) of
@@ -90,6 +240,29 @@ serve(M, What, Cors, Req0) ->
 serve(<<"GET">>, agent, _Key, P, Cors, Req) ->
     json(200, #{name => maps:get(<<"id">>, P), title => maps:get(<<"name">>, P, maps:get(<<"id">>, P)),
                 description => description(P), provider => <<"eagent">>}, Cors, Req);
+%% Protocol 2.2 §8.1, for the companion: the agent's bundle, and the proof
+%% that binds it to one connection.
+serve(<<"GET">>, membership, _Key, P, Cors, Req) ->
+    case catch eagent_membership:current(maps:get(<<"id">>, P)) of
+        {ok, B} ->
+            %% and the operator's witness delegation, if set (2.3 §8.5: feed.witness)
+            W = case catch eagent_membership:witness(maps:get(<<"id">>, P)) of {ok, X} -> X; _ -> null end,
+            json(200, #{bundle => B, witness => W}, Cors, Req);
+        _ -> err(404, <<"no_membership">>, <<"This agent is not a member of the agent network.">>, Cors, Req)
+    end;
+serve(<<"POST">>, membership_proof, _Key, P, Cors, Req0) ->
+    case read_body(Req0) of
+        {ok, Body, Req} ->
+            case catch json:decode(Body) of
+                #{<<"link">> := L, <<"phone_fp">> := PF, <<"agent_fp">> := AF} ->
+                    case catch eagent_membership:channel_proof(maps:get(<<"id">>, P), L, PF, AF) of
+                        {ok, Item} -> json(200, #{proof => Item}, Cors, Req);
+                        _ -> err(400, <<"no_proof">>, <<"No proof for that connection.">>, Cors, Req)
+                    end;
+                _ -> err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req)
+            end;
+        {too_large, Req} -> err(413, <<"too_large">>, <<"Too large.">>, Cors, Req)
+    end;
 serve(<<"GET">>, messages, #{id := KeyId}, _P, Cors, Req) ->
     Qs = cowboy_req:parse_qs(Req),
     case proplists:get_value(<<"conversation">>, Qs) of
@@ -98,47 +271,171 @@ serve(<<"GET">>, messages, #{id := KeyId}, _P, Cors, Req) ->
             json(200, #{replies => Rs, cursor => integer_to_binary(Cur)}, Cors, Req);
         _ -> err(400, <<"bad_message">>, <<"Which conversation?">>, Cors, Req)
     end;
-serve(<<"POST">>, messages, Key, P, Cors, Req0) ->
+serve(<<"POST">>, messages, #{id := KeyId} = Key, P, Cors, Req0) ->
     case read_body(Req0) of
-        {too_large, Req} -> err(413, <<"too_long">>, <<"The message is too long.">>, Cors, Req);
         {ok, Body, Req} ->
-            case catch jsx:decode(Body, [return_maps]) of
-                #{<<"conversation">> := Conv, <<"message">> := #{<<"id">> := MsgId, <<"text">> := Text}}
-                  when is_binary(Conv), Conv =/= <<>>, byte_size(Conv) =< 128,
-                       is_binary(MsgId), MsgId =/= <<>>, byte_size(MsgId) =< 128, is_binary(Text) ->
-                    case string:length(Text) > ?MAX_TEXT of
-                        true -> err(413, <<"too_long">>, <<"The message is too long (at most 8000 characters).">>, Cors, Req);
-                        false -> message(Key, P, Conv, MsgId, Text, Cors, Req)
-                    end;
-                _ -> err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req)
-            end
+            %% a market frame (no model call; a deal sends many) on its own budget, chat on the chat one
+            Kind = case catch jsx:decode(Body, [return_maps]) of
+                       #{<<"type">> := <<"market.", _/binary>>} -> market;
+                       _ -> <<"POST">>
+                   end,
+            case limited(KeyId, Kind) of
+                true -> err(429, <<"slow_down">>, <<"Too many requests; try again in a minute.">>, Cors, Req);
+                false -> serve_post_messages(Key, P, Cors, Req, Body)
+            end;
+        {too_large, Req} -> err(413, <<"too_long">>, <<"The message is too long.">>, Cors, Req)
     end;
 serve(_, _, _, _, Cors, Req) ->
     err(405, <<"method_not_allowed">>, <<"Not here.">>, Cors, Req).
 
-%% A message from the phone: run once, answered now if quick, else later.
-message(#{id := KeyId} = Key, #{<<"id">> := I}, Conv, MsgId, Text, Cors, Req) ->
+serve_post_messages(Key, P, Cors, Req, Body) ->
+            case catch jsx:decode(Body, [return_maps]) of
+                #{<<"type">> := T, <<"conversation">> := Conv} = In
+                  when T =/= <<"message">>, is_binary(Conv), Conv =/= <<>>, byte_size(Conv) =< 128 ->
+                    group_event(T, Key, Conv, In, Cors, Req);
+                #{<<"conversation">> := Conv, <<"message">> := #{<<"id">> := MsgId, <<"text">> := Text}} = In
+                  when is_binary(Conv), Conv =/= <<>>, byte_size(Conv) =< 128,
+                       is_binary(MsgId), MsgId =/= <<>>, byte_size(MsgId) =< 128, is_binary(Text) ->
+                    case string:length(Text) > ?MAX_TEXT of
+                        true -> err(413, <<"too_long">>, <<"The message is too long (at most 8000 characters).">>, Cors, Req);
+                        false -> message(Key, P, Conv, MsgId, Text, from_of(In), Cors, Req)
+                    end;
+                _ -> err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req)
+            end.
+
+%% Version 2.1 (groups and calls), from the companion: a group's members,
+%% listening started or stopped, a sentence of the call (transcript), the
+%% owner's decision on a proposal.
+group_event(<<"members">>, #{id := KeyId}, Conv, In, Cors, Req) ->
+    Members = [M || #{<<"id">> := _} = M <- maps:get(<<"members">>, In, [])],
+    %% the agent's scope in the group (2.2 §8.4), kept with the group
+    Group0 = case maps:get(<<"group">>, In, #{}) of G when is_map(G) -> G; _ -> #{} end,
+    Group = case maps:get(<<"scope">>, In, none) of
+                #{} = Sc -> Group0#{<<"scope">> => maps:with([<<"read">>, <<"answer">>], Sc)};
+                _ -> Group0
+            end,
+    ok = eagent_averato:set_members(KeyId, Conv, Group, Members, maps:get(<<"owner">>, In, null)),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"listening">>, #{id := KeyId}, Conv, In, Cors, Req) ->
+    ok = eagent_averato:listening(KeyId, Conv, maps:get(<<"on">>, In, false) =:= true, name_of(maps:get(<<"by">>, In, #{}))),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"transcript">>, #{id := KeyId}, Conv, #{<<"segment">> := #{<<"id">> := Sid, <<"text">> := Text} = Seg}, Cors, Req)
+  when is_binary(Sid), is_binary(Text) ->
+    case eagent_averato:seen(KeyId, Conv, <<"t:", Sid/binary>>) of
+        new when Text =/= <<>> -> eagent_averato:heard(KeyId, Conv, name_of(maps:get(<<"from">>, Seg, #{})), Text);
+        _ -> ok
+    end,
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"decision">>, #{id := KeyId}, Conv, #{<<"proposal">> := ApprId, <<"action">> := A} = In, Cors, Req)
+  when A =:= <<"approve">>; A =:= <<"reject">> ->
+    Before = eagent_averato:last_seq(KeyId, Conv),
+    Item = case maps:get(<<"item">>, In, none) of M when is_map(M) -> M; _ -> none end,
+    case eagent_averato:decide(KeyId, Conv, ApprId, binary_to_existing_atom(A), name_of(maps:get(<<"by">>, In, #{})), Item) of
+        {ok, _} ->
+            {Rs, Cur} = eagent_averato:replies(KeyId, Conv, Before, 100),
+            json(200, #{replies => Rs, cursor => integer_to_binary(Cur)}, Cors, Req);
+        {error, {not_pending, _}} -> json(200, #{replies => []}, Cors, Req);       %% decided already (a retry)
+        {error, unsigned_decision} ->
+            err(403, <<"unsigned_decision">>, <<"This agent acts only on a decision signed by its approver.">>, Cors, Req);
+        {error, not_found} -> err(404, <<"no_such_proposal">>, <<"There is no such proposal waiting here.">>, Cors, Req);
+        {error, _} -> err(403, <<"decision_refused">>, <<"The decision's signature was not accepted.">>, Cors, Req)
+    end;
+%% Version 2.3 §9.3: something only the agent's chain key may sign. The
+%% answer, market.signed, is a frame for the companion to send back; a
+%% refusal sends nothing (it is in the agent's log).
+%% Version 2.3 §9.1: an offer the owner forwarded, and a seller's answer to
+%% the agent's purchase; checked and kept by eagent_market (a refusal is in
+%% the agent's log). Their follow-ups go out as frames in "market".
+group_event(<<"market.offer">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+    _ = (catch eagent_market:offer_in(I, KeyId, In)),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"market.purchase-in">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+    _ = (catch eagent_market:purchase_in(I, KeyId, In)),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"market.deal">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+    _ = (catch eagent_market:deal_in(I, KeyId, In)),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"market.answer">>, #{instance := I}, _Conv, In, Cors, Req) ->
+    _ = (catch eagent_market:answer_in(I, In)),
+    json(200, #{replies => []}, Cors, Req);
+group_event(<<"market.sign">>, #{instance := I}, _Conv, In, Cors, Req) ->
+    case catch eagent_market:sign(I, In) of
+        {ok, Frame} -> json(200, #{replies => [], frames => [Frame]}, Cors, Req);
+        {error, _} -> json(200, #{replies => [], frames => []}, Cors, Req);
+        Crash ->
+            logger:error("[market] ~s: market.sign failed: ~0p", [I, Crash]),
+            json(200, #{replies => [], frames => []}, Cors, Req)
+    end;
+group_event(_, _, _, _, Cors, Req) ->
+    err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req).
+
+from_of(In) -> maps:get(<<"from">>, In, #{}).
+
+%% Does the agent answer in this group? Not when its scope says answer:
+%% false (2.2 §8.4): it reads only. The phone enforces this too.
+answers(Ctx) -> eagent_averato:answers(Ctx).
+
+name_of(#{<<"name">> := N}) when is_binary(N), N =/= <<>> -> N;
+name_of(_) -> <<"someone">>.
+
+%% In a group, is this message for the agent? Its id, a tag in its name (a
+%% word with a digit, such as P-301), its name, or the word agent.
+addressed(Text, #{<<"id">> := I} = P) ->
+    T = string:lowercase(Text),
+    Name = string:lowercase(maps:get(<<"name">>, P, <<>>)),
+    Tags = [W || W <- string:lexemes(Name, " ()/,"), byte_size(W) >= 3,
+                 re:run(W, "[0-9]") =/= nomatch],
+    lists:any(fun(W) -> binary:match(T, W) =/= nomatch end,
+              [string:lowercase(I), <<"agent">>, <<"@">> | Tags] ++ [Name || Name =/= <<>>]).
+
+%% A message from the phone: run once, answered now if quick, else later. In a
+%% group, answered only when addressed; otherwise heard (the agent may weigh in).
+message(#{id := KeyId} = Key, #{<<"id">> := I} = P, Conv, MsgId, Text0, From, Cors, Req) ->
+    Ctx = eagent_averato:context(KeyId, Conv),
+    Group = maps:get(members, Ctx, []) =/= [],
     case eagent_averato:seen(KeyId, Conv, MsgId) of
         seen -> json(200, #{replies => []}, Cors, Req);
-        new ->
-            Before = eagent_averato:last_seq(KeyId, Conv),
-            Person = maps:get(person, Key, <<"owner">>),
-            Opts = #{conversation => <<"averato:", KeyId/binary, ":", Conv/binary>>,
-                     requester => <<"averato:", Person/binary>>},
-            Run = fun() ->
-                      R = (catch eagent_chat:chat(I, Text, Opts)),
-                      _ = eagent_averato:add_reply(KeyId, Conv, answer(R)),
-                      R
-                  end,
-            case eagent_jobs:start(I, <<"averato:", KeyId/binary>>, Run,
-                                   #{requester => Opts, averato => #{conversation => Conv}}) of
-                {ok, Job} ->
-                    _ = wait(I, <<"averato:", KeyId/binary>>, Job, ?WAIT_MS div 50),
-                    {Rs, Cur} = eagent_averato:replies(KeyId, Conv, Before, 100),
-                    json(200, #{replies => Rs, cursor => integer_to_binary(Cur)}, Cors, Req);
-                {error, busy} ->
-                    err(429, <<"slow_down">>, <<"The agent is busy; try again in a minute.">>, Cors, Req)
-            end
+        new when Group ->
+            case answers(Ctx) andalso addressed(Text0, P) of
+                true -> message1(Key, I, Conv, in_group(Text0, From, Ctx), Cors, Req);
+                false ->
+                    eagent_averato:heard(KeyId, Conv, name_of(From), Text0),
+                    json(200, #{replies => []}, Cors, Req)
+            end;
+        new -> message1(Key, I, Conv, Text0, Cors, Req)
+    end.
+
+%% A group message for the agent, with who wrote it and what was said before.
+in_group(Text, From, Ctx) ->
+    Recent = lists:sublist(lists:reverse(maps:get(heard, Ctx, [])), 15),
+    iolist_to_binary(["[A message in the group chat \"", maps:get(<<"name">>, maybe_map(maps:get(group, Ctx, #{})), <<"">>),
+                      "\", from ", name_of(From), ". Everyone in the group sees your answer, on their phones: "
+                      "answer in plain text, briefly, without Markdown or JSON. ",
+                      case Recent of [] -> ""; _ -> ["Said before, most recent last:\n",
+                          [[F, ": ", T, "\n"] || #{from := F, text := T} <- lists:reverse(Recent)]] end,
+                      "]\n\n", name_of(From), ": ", Text]).
+
+maybe_map(M) when is_map(M) -> M;
+maybe_map(_) -> #{}.
+
+message1(#{id := KeyId} = Key, I, Conv, Text, Cors, Req) ->
+    Before = eagent_averato:last_seq(KeyId, Conv),
+    Person = maps:get(person, Key, <<"owner">>),
+    Opts = #{conversation => <<"averato:", KeyId/binary, ":", Conv/binary>>,
+             requester => <<"averato:", Person/binary>>},
+    Run = fun() ->
+              R = (catch eagent_chat:chat(I, Text, Opts)),
+              _ = eagent_averato:add_reply(KeyId, Conv, answer(R)),
+              R
+          end,
+    case eagent_jobs:start(I, <<"averato:", KeyId/binary>>, Run,
+                           #{requester => Opts, averato => #{conversation => Conv}}) of
+        {ok, Job} ->
+            _ = wait(I, <<"averato:", KeyId/binary>>, Job, ?WAIT_MS div 50),
+            {Rs, Cur} = eagent_averato:replies(KeyId, Conv, Before, 100),
+            json(200, #{replies => Rs, cursor => integer_to_binary(Cur)}, Cors, Req);
+        {error, busy} ->
+            err(429, <<"slow_down">>, <<"The agent is busy; try again in a minute.">>, Cors, Req)
     end.
 
 answer({ok, #{reply := R}}) when is_binary(R) -> R;
@@ -164,7 +461,7 @@ key(_, _) -> error.
 
 %% A request count per key and minute: POSTs and polls apart.
 limited(KeyId, Method) ->
-    Max = case Method of <<"POST">> -> ?POSTS_PER_MIN; _ -> ?GETS_PER_MIN end,
+    Max = case Method of <<"POST">> -> ?POSTS_PER_MIN; market -> ?MARKET_PER_MIN; _ -> ?GETS_PER_MIN end,
     Minute = erlang:system_time(second) div 60,
     K = {KeyId, Method, Minute},
     N = ets:update_counter(?RATE, K, 1, {K, 0}),      %% the table is eagent_averato's
@@ -274,3 +571,5 @@ json(Code, Body, Extra, Req) ->
                      jsx:encode(Body), Req).
 
 catch_list(F) -> try F() of L when is_list(L) -> L; _ -> [] catch _:_ -> [] end.
+
+catch_map(F) -> case catch F() of M when is_map(M) -> M; _ -> #{} end.

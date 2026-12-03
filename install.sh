@@ -18,8 +18,11 @@
 # installed outside DIR and Docker; nothing listens beyond this computer.
 set -eu
 
+# The release this installer belongs to: it installs that release's source, not whatever main is now (updated
+# with each release; EAGENT_REF=main for the newest).
+RELEASE=v0.3.0
 REPO=${EAGENT_REPO:-https://github.com/quanterall/eagent}
-REF=${EAGENT_REF:-main}
+REF=${EAGENT_REF:-$RELEASE}
 DIR=${EAGENT_DIR:-$HOME/eagent}
 PROJECT=${EAGENT_PROJECT:-eagent-home}      # its own compose project: never another stack's containers
 PORT=8080

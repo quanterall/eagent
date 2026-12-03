@@ -249,6 +249,9 @@ validate(Raw) when is_map(Raw) ->
                  end
              end, P1,
              [{<<"fast_path">>, fun is_boolean/1, <<"true or false">>},
+              %% false: no calculate tool (an instance given all it needs in
+              %% its requests, whose arithmetic a program checks)
+              {<<"calculate">>, fun is_boolean/1, <<"true or false">>},
               {<<"mcp_writes">>, fun is_boolean/1, <<"true or false">>},
               {<<"mcp_tools">>, fun mcp_patterns/1, <<"a list like [\"server/*\", \"server/tool\"]">>},
               {<<"fast_path_writes">>, fun is_boolean/1, <<"true or false">>},
@@ -265,6 +268,9 @@ validate(Raw) when is_map(Raw) ->
               %% rounds, and an answer the server holds to a JSON schema.
               {<<"max_tool_rounds">>, fun(N) -> is_integer(N) andalso N >= 1 andalso N =< 30 end,
                <<"a whole number from 1 to 30">>},
+              %% the agent network's agents it may ask (call_agent; eagent_a2a_call)
+              {<<"a2a_targets">>, fun a2a_targets/1,
+               <<"a list (at most 20) of {name, id: did:fvllmp:<64 hex>, url: http(s)://...}">>},
               {<<"output_schema">>, fun(S) -> is_map(S) andalso maps:is_key(<<"type">>, S)
                                               andalso byte_size(jsx:encode(S)) =< 16384 end,
                <<"a JSON schema (an object with a type), at most 16 KB">>}]),
@@ -641,8 +647,10 @@ launch(#{<<"id">> := Id, <<"name">> := Name, <<"tools">> := Tools0} = P, Ps0) ->
     %% its related owners may live on other nodes of the cluster
     Ps = with_peers(Ps0),
     AskOwner = [<<"ask_owner">> || eagent_owners:related_ids(P, Ps) =/= [], not lists:member(<<"ask_owner">>, Tools0)],
-    %% every instance can calculate exactly (eagent_calc)
-    Calc = [<<"calculate">> || not lists:member(<<"calculate">>, Tools0)],
+    %% every instance can calculate exactly (eagent_calc), unless its profile
+    %% says "calculate": false
+    Calc = [<<"calculate">> || not lists:member(<<"calculate">>, Tools0),
+                               maps:get(<<"calculate">>, P, true) =/= false],
     Tools = Tools0 ++ AskOwner ++ Calc ++ mcp_tools(P),
     Config0 = #{id => AgentId,
                 name => <<Name/binary, " agent">>,
@@ -749,6 +757,15 @@ allowed_tools_only(#{<<"tools">> := Tools} = Raw, Path) when is_list(Tools) ->
     end;
 allowed_tools_only(Raw, _Path) ->
     Raw.
+
+a2a_targets(L) when is_list(L), length(L) =< 20 ->
+    lists:all(fun(#{<<"name">> := N, <<"id">> := I, <<"url">> := U}) when is_binary(N), is_binary(I), is_binary(U) ->
+                      byte_size(N) >= 1 andalso byte_size(N) =< 80
+                          andalso re:run(I, <<"^did:fvllmp:[0-9a-f]{64}$">>) =/= nomatch
+                          andalso re:run(U, <<"^https?://[^\\s]{1,300}$">>) =/= nomatch;
+                 (_) -> false
+              end, L);
+a2a_targets(_) -> false.
 
 path(Id) -> filename:join(profiles_dir(), binary_to_list(Id) ++ ".json").
 

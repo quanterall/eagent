@@ -10,7 +10,7 @@
 
 -module(learn_llm).
 
--export([
+-export([project_line/0,
     chat/3,
     chat/4,
     parse_json/1,
@@ -44,7 +44,7 @@ chat(Model, SystemPrompt, UserMsg, Opts) ->
         max_tokens  => maps:get(max_tokens,  Opts, 2048),
         temperature => maps:get(temperature, Opts, 0.2),
         messages    => [
-            #{role => <<"system">>, content => SystemPrompt},
+            #{role => <<"system">>, content => <<(project_line())/binary, SystemPrompt/binary>>},
             #{role => <<"user">>,   content => UserMsg}
         ]
     }),
@@ -185,3 +185,19 @@ scan_block(Sub, O, C, Depth, Pos, Off, Full) ->
 
 truncate(B, N) when byte_size(B) =< N -> B;
 truncate(B, N) -> <<(binary:part(B, 0, N))/binary, "...">>.
+
+%% learn's own project in the FVLLMP stack: with EAGENT_INSTANCES_ROOT set,
+%% the system prompt starts with "Working directory: <root>/_learn", as each
+%% instance's starts with its own (device_profiles). pearl keys the calls by
+%% that line, and a token scoped to the instances' root admits it; without it
+%% learn's analyses were refused (403) under a scoped token.
+project_line() ->
+    Root = case os:getenv("EAGENT_INSTANCES_ROOT") of
+               V when is_list(V), V =/= "" -> V;
+               _ -> application:get_env(agents, instances_root, undefined)
+           end,
+    case Root of
+        undefined -> <<>>;
+        R -> <<"Working directory: ", (string:trim(unicode:characters_to_binary(R), trailing, "/"))/binary,
+               "/_learn\n">>
+    end.

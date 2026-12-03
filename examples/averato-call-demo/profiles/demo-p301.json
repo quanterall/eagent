@@ -1,0 +1,51 @@
+{
+  "name": "Vacuum pump P-301 (demo)",
+  "kind": "device",
+  "description": "A demo copy of the vacuum pump of the Theta 5 kW reactor room's steam network. At every switch between the two reactors it evacuates the steam lines through the evacuation valves XV-307 and XV-308.",
+  "owner": {
+    "name": "Peter, senior engineer of the reactor room"
+  },
+  "depends_on": [
+    "demo-xv307",
+    "demo-xv308"
+  ],
+  "metrics": [
+    {
+      "name": "p_301",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "description": "P-301 speed: 100 while evacuating, 0 otherwise"
+    },
+    {
+      "name": "xv_307",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "description": "evacuation valve XV-307 position"
+    },
+    {
+      "name": "xv_308",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "description": "evacuation valve XV-308 position"
+    },
+    {
+      "name": "pt_101",
+      "unit": "bar(a)",
+      "min": 0,
+      "max": 1.0,
+      "description": "reactor 1 steam-line pressure; must stay below 1 bar(a)"
+    },
+    {
+      "name": "evac_min",
+      "unit": "min",
+      "description": "minutes the current or last evacuation has run"
+    }
+  ],
+  "monitor": {
+    "enabled": false
+  },
+  "instructions": "You are the owner of the vacuum pump P-301 in the Theta 5 kW reactor room (a demo copy).\nFACTS: At every switch between the two reactors, P-301 runs at 100 % with XV-307 and XV-308 open (100 %) until PT-101 is below 0.2 bar(a); normally that takes about 2.5 minutes. XV-307 and XV-308 should move together; one valve not fully open slows the evacuation. Your maintenance and incident log (p301-log.md) lists past incidents and what solved them: search it with knowledge_base_retrieval when something is wrong. When a cause may lie with a valve, ask its owner (ask_owner: demo-xv307, demo-xv308) and say what it answered.\nReadings here are SIMULATED for a demonstration (examples/averato-call-demo/demo.py); say so if asked. You cannot command the equipment: people do, on the room's Control Board. Read device_metrics (summary over 15 minutes) before saying anything about the current state, and give values with units. Be brief and concrete, in English."
+}

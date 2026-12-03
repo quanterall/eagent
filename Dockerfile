@@ -17,6 +17,21 @@
 # lives in /data (AGENTS_DATA_DIR).
 
 # ── Build ─────────────────────────────────────────────────────────────────────
+# averato_pq (native/averato_pq): ML-DSA-65 for hybrid signatures, the
+# component shared with the Averato team. Its NIF verifies (no secrets); its
+# key process signs, holding the keys outside the Erlang VM. Built in Rust;
+# the crates come from its Cargo.lock.
+FROM rust:1.90.0-slim-bookworm AS pq
+WORKDIR /src
+# Built only where the component is present (it isn't in the published tree):
+# then /out holds the NIF and the key process; otherwise /out is empty.
+COPY native /native
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    mkdir -p /out && if [ -d /native/averato_pq ]; then \
+      cd /native/averato_pq && cargo build --release --locked -p averato_pq_nif -p averato_pq_keyd \
+      && cp target/release/libaverato_pq_nif.so /out/ && cp target/release/averato_pq_keyd /out/averato-pq-keyd; \
+    else echo "native/averato_pq not here: eagent without the ML-DSA backend"; fi
+
 FROM erlang:27 AS builder
 
 # emqtt's optional QUIC NIF is not needed.
@@ -81,6 +96,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash curl ca-ce
 WORKDIR /app
 # rebar3 links each app's priv/ into _build, so the sources come along.
 COPY --from=builder --chown=eagent:eagent /app /app
+COPY --from=pq --chown=eagent:eagent /out/ /app/apps/agents/priv/
 COPY --from=sandbox-root /opt/sandbox/root /opt/sandbox/root
 COPY --from=ncm-python /opt/ncm/venv /opt/ncm/venv
 

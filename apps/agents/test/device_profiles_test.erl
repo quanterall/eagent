@@ -91,6 +91,7 @@ store_test_() ->
         {"stored disabled tool is dropped",      fun lenient_load/0},
         {"start agent, reuse, restart",          fun agent_lifecycle/0},
         {"agent chat carries profile + tools",   {timeout, 30, fun agent_chat/0}},
+        {"calculate: false drops the tool",      {timeout, 30, fun no_calculate/0}},
         {"overview shows readiness",             fun overview/0},
         {"dead agent is forgotten",              fun agent_death/0},
         {"delete stops agent, removes file",     fun delete/0}
@@ -161,6 +162,19 @@ agent_chat() ->
     ?assertNotEqual(nomatch, binary:match(Sys, <<"device \"pump-x200\"">>)),
     ToolNames = lists:sort([N || #{<<"function">> := #{<<"name">> := N}} <- maps:get(<<"tools">>, Req, [])]),
     ?assertEqual([<<"calculate">>, <<"device_metrics">>, <<"knowledge_base_retrieval">>], ToolNames).
+
+no_calculate() ->
+    Pump = ?PUMP,
+    {ok, _} = device_profiles:put_profile(Pump#{<<"id">> => <<"pump-nocalc">>, <<"calculate">> => false}),
+    {ok, #{pid := Pid}} = device_profiles:start_agent(<<"pump-nocalc">>),
+    ets:delete_all_objects(?LOG),
+    _ = agent:chat(Pid, <<"Is the pressure ok?">>),
+    [Req] = [R || {req, R} <- ets:tab2list(?LOG)],
+    ToolNames = lists:sort([N || #{<<"function">> := #{<<"name">> := N}} <- maps:get(<<"tools">>, Req, [])]),
+    ?assertEqual([<<"device_metrics">>, <<"knowledge_base_retrieval">>], ToolNames),
+    ?assertMatch({error, {invalid, <<"calculate">>, _}},
+                 device_profiles:put_profile(Pump#{<<"id">> => <<"pump-x">>, <<"calculate">> => <<"no">>})),
+    ok = device_profiles:delete_profile(<<"pump-nocalc">>).
 
 overview() ->
     {ok, _} = device_metrics:record(<<"pump-x200">>, #{<<"pressure_bar">> => 5.0, <<"rpm">> => 900}, undefined),

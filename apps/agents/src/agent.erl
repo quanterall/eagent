@@ -14,9 +14,18 @@ start(_StartType, _StartArgs) ->
         {error, {already_started, _}} -> ok;
         {error, _}                    -> ok
     end,
+    pq_settings(),
     agent_sup:start_link().
 
 stop(_State) -> ok.
+
+%% EAGENT_PQ=averato: hybrid signatures and the agent network (the key
+%% process, revocation feeds, membership), with averato_pq (native/build.sh).
+pq_settings() ->
+    case os:getenv("EAGENT_PQ") of
+        "averato" -> application:set_env(agents, pq_backend, eagent_pq_averato);
+        _ -> ok
+    end.
 
 %% EAGENT_LOG_FORMAT=text (plain lines instead of JSON), EAGENT_LOG_LEVEL.
 log_settings() ->

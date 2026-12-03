@@ -13,7 +13,10 @@ tools_test_() ->
 
 only_eagent_tools() ->
     ?assertEqual(lists:sort([knowledge_base_retrieval, device_metrics, device_api, translate_de_en, ask_owner,
-                             calculate, run_code, instance_history, notify_owner, follow_up, remember]),
+                             calculate, run_code, instance_history, notify_owner, follow_up, remember,
+                             %% the agent network: call_agent through outbound_policy (local-only applies);
+                             %% the market tools reach nothing themselves (frames go to the paired phone)
+                             call_agent, market_offers, market_buy, market_sell, market_deals, market_decide]),
                  lists:sort(agent_tools:list_tools())),
     [?assertEqual({error, {unknown_tool, T}}, agent_tools:execute_tool(T, #{}))
      || T <- [shell, http_request, fetch_url, web_search, file_write, reload_module, jina_search]],

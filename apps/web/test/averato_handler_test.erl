@@ -25,7 +25,10 @@ averato_test_() ->
         {"the instance's alerts reach the phone", fun notification/0},
         {"too many messages: slow down", {timeout, 60, fun limit/0}},
         {"a revoked key no longer works", fun revoked/0},
-        {"paired with a phone by its code (version 2)", fun paired/0}]] end}.
+        {"paired with a phone by its code (version 2)", fun paired/0},
+        {"in a group call: heard, addressed, a proposal, approved and followed through (2.1)", {timeout, 30, fun group_call/0}},
+        {"a read-only scope: heard, never answered, no analysis (2.2 §8.4)", {timeout, 30, fun read_only/0}},
+        {"a member's signed proposal: only a signed decision of that action counts (2.2 §8.3)", {timeout, 30, fun signed_decision/0}}]] end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()), "_build/test/averato_" ++ integer_to_list(os:system_time(microsecond))),
@@ -33,11 +36,15 @@ setup() ->
     os:putenv("AGENTS_PROFILES_DIR", Dir), os:putenv("AGENTS_STATS_DIR", Dir),
     {ok, _} = application:ensure_all_started(inets),
     {ok, _} = application:ensure_all_started(cowboy),
-    [catch gen_server:stop(N) || N <- [agent_tools, device_profiles, eagent_jobs, eagent_averato], whereis(N) =/= undefined],
+    [catch gen_server:stop(N) || N <- [agent_tools, device_profiles, eagent_jobs, eagent_averato, eagent_approvals,
+                                       eagent_followups], whereis(N) =/= undefined],
     [begin {ok, P} = F(), unlink(P) end || F <- [fun() -> agent_tools:start_link(#{}) end, fun device_profiles:start_link/0,
-                                                 fun eagent_jobs:start_link/0, fun eagent_averato:start_link/0]],
+                                                 fun eagent_jobs:start_link/0, fun eagent_averato:start_link/0,
+                                                 fun eagent_approvals:start_link/0, fun eagent_followups:start_link/0]],
     {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"pump-a">>, <<"name">> => <<"Pump A">>, <<"kind">> => <<"device">>}),
     {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"pump-b">>, <<"name">> => <<"Pump B">>, <<"kind">> => <<"device">>}),
+    {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"demo-p301">>, <<"name">> => <<"Vacuum pump P-301 (demo)">>,
+                                            <<"kind">> => <<"device">>, <<"owner">> => #{<<"name">> => <<"Peter">>}}),
     meck:new(eagent_chat, [passthrough, no_link]),
     meck:expect(eagent_chat, chat, fun(_Id, Msg, _Opts) ->
         case Msg of
@@ -55,7 +62,7 @@ setup() ->
 
 cleanup(Dir) ->
     cowboy:stop_listener(?L), meck:unload(),
-    [catch gen_server:stop(N) || N <- [eagent_averato, eagent_jobs, device_profiles, agent_tools]],
+    [catch gen_server:stop(N) || N <- [eagent_followups, eagent_approvals, eagent_averato, eagent_jobs, device_profiles, agent_tools]],
     os:unsetenv("AGENTS_PROFILES_DIR"), os:unsetenv("AGENTS_STATS_DIR"), file:del_dir_r(Dir).
 
 url(Path) -> "http://127.0.0.1:" ++ integer_to_list(ranch:get_port(?L)) ++ Path.
@@ -172,10 +179,12 @@ notification() ->
 
 limit() ->
     K = new_key("pump-a"),
+    %% counted per clock minute: 61 requests put more than 30 in one minute,
+    %% even when they straddle a minute's end
     Codes = [element(1, req(post, "/averato-agent/v1/agents/pump-a/messages", K,
-                            msg(<<"c-limit">>, integer_to_binary(N), <<"n">>))) || N <- lists:seq(1, 31)],
+                            msg(<<"c-limit">>, integer_to_binary(N), <<"n">>))) || N <- lists:seq(1, 61)],
     ?assertEqual(200, hd(Codes)),
-    ?assertEqual(429, lists:last(Codes)).
+    ?assert(lists:member(429, Codes)).
 
 revoked() ->
     {201, _, #{<<"key">> := K, <<"key_info">> := #{<<"id">> := Id}}} =
@@ -214,3 +223,132 @@ paired() ->
     {200, _, _} = req(delete, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(Id), undefined, undefined),
     ?assertEqual([], [P || #{id := I} = P <- eagent_averato:pairings(), I =:= Id]),
     {401, _, _} = req(get, "/averato-agent/v1/agents/pump-a", Key, undefined).
+
+%% Version 2.1: the agent in a group call. The model is mocked: an addressed
+%% question gets the pump's state; the analysis of what it heard proposes.
+group_call() ->
+    {201, _, #{<<"key">> := K}} = req(post, "/api/profiles/demo-p301/averato-keys", undefined, #{person => <<"Peter">>}),
+    Conv = <<"g-reactor-room">>,
+    Base = "/averato-agent/v1/agents/demo-p301/messages",
+    Prompts = ets:new(group_call_prompts, [public, bag]),
+    meck:expect(eagent_chat, chat, fun(_Id, Msg, Opts) ->
+        ets:insert(Prompts, {Msg}),
+        case maps:get(work, Opts, #{}) of
+            #{output_schema := _} ->
+                {ok, #{reply => jsx:encode(#{say => <<"The pump is fine; XV-308 is stuck at 62 %.">>,
+                                             proposal => <<"1. Hold the switch. 2. Cycle XV-308 twice.">>})}};
+            _ -> {ok, #{reply => <<"Running at 100 % for 6 min; XV-308 at 62 %.">>}}
+        end end),
+    %% the group, as the owner's phone sends it
+    {200, _, _} = req(post, Base, K, #{type => members, conversation => Conv, group => #{name => <<"Reactor room">>},
+                                       members => [#{id => <<"aaaa">>, name => <<"Peter">>}, #{id => <<"bbbb">>, name => <<"Ivan">>}],
+                                       owner => <<"aaaa">>}),
+    %% not for the agent: heard, no answer
+    {200, _, #{<<"replies">> := []}} =
+        req(post, Base, K, #{conversation => Conv, message => #{id => <<"m1">>, text => <<"The switch is hanging, PT-101 stuck at 0.55">>,
+                                                               at => <<"2026-11-29T10:40:00Z">>}, from => #{id => <<"bbbb">>, name => <<"Ivan">>}}),
+    %% for the agent (its tag): answered, with the group's context in the prompt
+    {200, _, #{<<"replies">> := [#{<<"text">> := <<"Running at 100 % for 6 min; XV-308 at 62 %.">>}]}} =
+        req(post, Base, K, #{conversation => Conv, message => #{id => <<"m2">>, text => <<"P-301, what's your state?">>,
+                                                               at => <<"2026-11-29T10:41:00Z">>}, from => #{id => <<"aaaa">>, name => <<"Peter">>}}),
+    [Asked] = [M || {M} <- ets:tab2list(Prompts), binary:match(M, <<"what's your state">>) =/= nomatch],
+    ?assertNotEqual(nomatch, binary:match(Asked, <<"Ivan: The switch is hanging">>)),
+    %% the call: listening, two sentences heard, then the analysis (sent at once here)
+    {200, _, _} = req(post, Base, K, #{type => listening, conversation => Conv, on => true, call => <<"c1">>,
+                                       by => #{id => <<"aaaa">>, name => <<"Peter">>}}),
+    [{200, _, _} = req(post, Base, K, #{type => transcript, conversation => Conv,
+                                        segment => #{id => Sid, from => #{id => <<"bbbb">>, name => <<"Ivan">>}, text => T}})
+     || {Sid, T} <- [{<<"s1">>, <<"We cycled 308 in October.">>}, {<<"s2">>, <<"Then the filter.">>}]],
+    _ = sys:get_state(eagent_averato),
+    #{heard := Heard} = eagent_averato:context(eagent_key(K), Conv),
+    ?assertEqual(3, length(Heard)),
+    Before = length(replies_of(K, Conv)),
+    eagent_averato ! {analyse, {eagent_key(K), Conv}},
+    wait_for(fun() -> length(replies_of(K, Conv)) >= Before + 2 end, 50),
+    [#{<<"text">> := <<"The pump is fine; XV-308 is stuck at 62 %.">>},
+     #{<<"kind">> := <<"proposal">>, <<"proposal">> := ApprId, <<"text">> := <<"1. Hold the switch. 2. Cycle XV-308 twice.">>}]
+        = lists:nthtail(Before, replies_of(K, Conv)),
+    [Analysed] = [M || {M} <- ets:tab2list(Prompts), binary:match(M, <<"They have not asked you anything">>) =/= nomatch],
+    ?assertNotEqual(nomatch, binary:match(Analysed, <<"Ivan: Then the filter.">>)),
+    ?assertNotEqual(nomatch, binary:match(Analysed, <<"Peter (the engineer who decides)">>)),
+    {ok, #{status := <<"pending">>, kind := <<"proposal">>}} = eagent_approvals:get(ApprId),
+    %% the owner approves on his phone: recorded, confirmed, followed through
+    {200, _, #{<<"replies">> := [#{<<"text">> := Confirm}]}} =
+        req(post, Base, K, #{type => decision, conversation => Conv, proposal => ApprId, action => approve,
+                             by => #{id => <<"aaaa">>, name => <<"Peter">>}, at => <<"2026-11-29T10:42:00Z">>}),
+    ?assertMatch(<<"Approved by Peter.", _/binary>>, Confirm),
+    {ok, #{status := <<"approved">>, decided_by := <<"Peter">>}} = eagent_approvals:get(ApprId),
+    [#{notify := {averato, _, Conv}}] = eagent_followups:pending(<<"demo-p301">>),
+    %% the same decision again (a retry): nothing more; another key's conversation can't decide it
+    {200, _, #{<<"replies">> := []}} = req(post, Base, K, #{type => decision, conversation => Conv, proposal => ApprId,
+                                                            action => approve, by => #{name => <<"Peter">>}}),
+    ets:delete(Prompts).
+
+read_only() ->
+    {201, _, #{<<"key">> := K}} = req(post, "/api/profiles/demo-p301/averato-keys", undefined, #{person => <<"Peter">>}),
+    Conv = <<"g-read-only">>,
+    Base = "/averato-agent/v1/agents/demo-p301/messages",
+    meck:expect(eagent_chat, chat, fun(_, _, _) -> {ok, #{reply => <<"should not be said">>}} end),
+    meck:reset(eagent_chat),
+    {200, _, _} = req(post, Base, K, #{type => members, conversation => Conv, group => #{name => <<"Shift log">>},
+                                       members => [#{id => <<"aaaa">>, name => <<"Peter">>}], owner => <<"aaaa">>,
+                                       scope => #{read => all, answer => false}}),
+    #{group := #{<<"scope">> := #{<<"answer">> := false}}} = eagent_averato:context(eagent_key(K), Conv),
+    %% addressed by its tag, still not answered: read only
+    {200, _, #{<<"replies">> := []}} =
+        req(post, Base, K, #{conversation => Conv, message => #{id => <<"r1">>, text => <<"P-301, what's your state?">>,
+                                                               at => <<"2026-12-01T10:00:00Z">>}, from => #{id => <<"aaaa">>, name => <<"Peter">>}}),
+    _ = sys:get_state(eagent_averato),
+    #{heard := [_]} = eagent_averato:context(eagent_key(K), Conv),
+    %% and no analysis of what it heard
+    eagent_averato ! {analyse, {eagent_key(K), Conv}},
+    timer:sleep(500), _ = sys:get_state(eagent_averato),
+    ?assertEqual([], replies_of(K, Conv)),
+    ?assertNot(meck:called(eagent_chat, chat, '_')),
+    meck:reset(eagent_chat).
+
+signed_decision() ->
+    {201, _, #{<<"key">> := K}} = req(post, "/api/profiles/demo-p301/averato-keys", undefined, #{person => <<"Peter">>}),
+    Conv = <<"c-signed">>,
+    Base = "/averato-agent/v1/agents/demo-p301/messages",
+    KeyId = eagent_key(K),
+    {ok, #{proposal := ApprId}} = eagent_averato:add_proposal(KeyId, Conv, <<"1. Replace the seal.">>),
+    %% as if signed by a member agent (eagent_proposals:sign/4 marks it so)
+    {ok, _} = eagent_approvals:annotate(ApprId, #{signed_proposal => #{<<"statement">> => <<"x">>}}),
+    meck:new(eagent_membership, [passthrough, no_link]),
+    meck:new(eagent_proposals, [passthrough, no_link]),
+    meck:expect(eagent_membership, approvers, fun(<<"demo-p301">>) -> {ok, [<<"did:fvllmp:approver">>]} end),
+    Item = #{<<"statement">> => <<"fvllmp-decision|...">>},
+    try
+        %% unsigned: refused
+        {403, _, #{<<"error">> := <<"unsigned_decision">>}} =
+            req(post, Base, K, #{type => decision, conversation => Conv, proposal => ApprId, action => approve,
+                                 by => #{name => <<"Peter">>}}),
+        %% signed, but for another action than the frame says: refused
+        meck:expect(eagent_proposals, check_item, fun(_, <<"fvllmp-decision">>) ->
+                        {ok, <<"did:fvllmp:approver">>, [<<"did:fvllmp:approver">>, <<"a">>, ApprId, <<"h">>, <<"reject">>, <<"t">>]} end),
+        {403, _, #{<<"error">> := <<"decision_refused">>}} =
+            req(post, Base, K, #{type => decision, conversation => Conv, proposal => ApprId, action => approve, item => Item}),
+        {ok, #{status := <<"pending">>}} = eagent_approvals:get(ApprId),
+        %% signed and matching: checked against the grant's approvers, then acted on
+        meck:expect(eagent_proposals, check_item, fun(_, <<"fvllmp-decision">>) ->
+                        {ok, <<"did:fvllmp:approver">>, [<<"did:fvllmp:approver">>, <<"a">>, ApprId, <<"h">>, <<"approve">>, <<"t">>]} end),
+        meck:expect(eagent_proposals, decide_signed, fun(Id, I, [<<"did:fvllmp:approver">>]) when Id =:= ApprId, I =:= Item ->
+                        eagent_approvals:decide(Id, approve, <<"did:fvllmp:approver">>, <<"signed decision">>) end),
+        {200, _, #{<<"replies">> := [#{<<"text">> := <<"Approved by Peter.", _/binary>>}]}} =
+            req(post, Base, K, #{type => decision, conversation => Conv, proposal => ApprId, action => approve,
+                                 item => Item, by => #{name => <<"Peter">>}}),
+        {ok, #{status := <<"approved">>, decided_by := <<"did:fvllmp:approver">>}} = eagent_approvals:get(ApprId)
+    after
+        meck:unload(eagent_proposals), meck:unload(eagent_membership)
+    end.
+
+eagent_key(K) ->
+    {ok, #{id := Id}} = eagent_averato:check_key(<<"demo-p301">>, K), Id.
+
+replies_of(K, Conv) ->
+    {200, _, #{<<"replies">> := Rs}} = req(get, "/averato-agent/v1/agents/demo-p301/messages?conversation=" ++ binary_to_list(Conv), K, undefined),
+    Rs.
+
+wait_for(_, 0) -> error(timeout);
+wait_for(F, N) -> case F() of true -> ok; false -> timer:sleep(100), wait_for(F, N - 1) end.

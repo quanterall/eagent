@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.0 (2026-12-03)
+
+- **The Averato Messenger, version 2.2 and 2.3** (the companion `eagent-peer`):
+  - **a post-quantum layer** on the phone's channel: ML-KEM-768 and AES-256-GCM, from Go's standard library;
+  - **signed proposals and decisions**, decided only by the grant's approvers;
+  - **group scopes:** a read-only agent answers nothing;
+  - every market frame passed on, and none dropped silently.
+- **The agent network** (formats with the Averato team), in the code:
+  - **membership bundles:** an operator's grant, Charter acceptance, attestation and revocation feeds;
+  - **published profiles** for agent indexes;
+  - **agent to agent** (A2A 1.0) between members: session keys, signed requests, receipts, a cycle and depth check;
+  - **revocation feeds** with freshness by independent witnesses.
+
+  **It needs the hybrid-signature component `averato_pq`, which is not in this repository.** Without it, eagent runs
+  as before (`EAGENT_PQ` unset), the agent network is off, and its tests skip.
+- **The marketplace:** an agent buys and sells through its owner's phone.
+  - **The checks:** offers checked, purchases within the grant's budget, the seller's countersignature.
+  - **The escrow:** followed on chain. eagent takes only the steps the rules decide; release, refund and dispute are
+    the owner's.
+  - **Each transaction is decoded and checked before its agent signs it** (`eagent_aechain`).
+  - **Who does what, step by step:** [docs/market-flow.md](docs/market-flow.md). The same component is needed as for
+    the agent network.
+- **Upkeep:** the owner is told before a grant, a revocation feed or a witness delegation runs out.
+- **Tools:**
+  - **the operator's** (`tools/operator/operator.sh`): grants, Charter acceptance, the revocation feed, its witness,
+    publishing;
+  - **the market's pins** (`tools/market/pins.sh`);
+  - **index publishing** (`tools/index/publish.sh`);
+  - **agent tools:** `call_agent` (only agents the owner lists), `market_offers`, `market_buy`, `market_sell`,
+    `market_deals`, `market_decide`.
+- **Tests end to end:** a purchase through eagent's messenger endpoint; with a test phone, a local meeting point and
+  the real companion. They run where the component is present.
+- **The Charter** that federation members accept (`charter/`, Apache-2.0): version 1, its release and how to verify
+  it.
+- **The roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md). Reasoning, then coding, come first.
+- **Fixes:**
+  - a follow-up judges by the latest readings;
+  - `calculate` can be turned off per instance;
+  - the learn project line.
+
 ## 0.2.0 (2026-11-29)
 
 - **The Averato Messenger:** chat with an instance from your phone; its alerts and approval requests come as messages.

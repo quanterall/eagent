@@ -555,6 +555,17 @@ agents.example.com {
 }
 ```
 
+**In a group chat and a call** (version 2.1, with the companion):
+- **Adding it:** the person who paired the agent adds it to a group. It reads the group's messages and answers when
+  it's addressed, by its tag (such as P-301), its name, or "agent".
+- **Listening to a call:** with **Let it listen**, it hears the call. The call's audio goes only from the owner's
+  phone to the companion, which transcribes it with a speech-to-text server (`WHISPER_URL`) and keeps the text, not
+  the audio.
+- **Weighing in:** after a quiet moment it checks what was said against its readings, history and documents. It
+  speaks only when that helps: an analysis, or a **proposal** that the owner approves or rejects in the chat. An
+  approved proposal is followed through: it checks the readings again and says whether it worked.
+- **The demo:** [examples/averato-call-demo](examples/averato-call-demo), with a pump in a reactor room.
+
 **Either way:**
 - **A message** runs as a job of the instance, in a conversation of its own, so it keeps its context. An answer
   within 20 seconds comes back at once; a longer one as soon as it's ready. A message sent twice runs once. At most

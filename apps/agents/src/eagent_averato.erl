@@ -18,6 +18,17 @@
 %%                  companion that carries the WebRTC data channel
 %%                  (tools/peer) calls the version 1 API on its behalf; K is
 %%                  kept for that companion (pairings/0), never shown again
+%%   groups, calls  (version 2.1) a group's members, and what the agent heard:
+%%                  the members' messages not addressed to it and, while it
+%%                  listens to a call, the transcript (the companion turns the
+%%                  audio into text and doesn't keep it). Some quiet seconds
+%%                  after what it heard, at most once in ?MIN_GAP_MS, the
+%%                  agent weighs it against its readings, statistics,
+%%                  documents and past incidents, and speaks only when it has
+%%                  something useful: an analysis, or a proposal
+%%                  (eagent_approvals, kind proposal) that the owner decides
+%%                  in the messenger (decide/5), followed through by a
+%%                  follow-up into the conversation
 %%   notifications  the instance's alert.opened and approval.requested events
 %%                  (eagent_events) as a reply in each key's latest
 %%                  conversation, for keys that want them; one per key and
@@ -29,7 +40,8 @@
 
 -export([start_link/0, create_key/3, revoke_key/2, keys/1, check_key/2,
          pair/4, pairings/0, parse_code/1, key_for/1,
-         seen/3, add_reply/3, replies/4, last_seq/2, event/1]).
+         set_members/5, listening/4, heard/4, context/2, add_proposal/3, decide/5, decide/6, analysis_prompt/3,
+         seen/3, add_reply/3, add_frame/3, replies/4, last_seq/2, event/1, answers/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(KEYS, eagent_averato_keys).        %% {Hash, #{id, instance, person, notify, created_at}}
@@ -41,6 +53,10 @@
 -define(COOLDOWN_MS, 5 * 60_000).
 -define(SAVE_MS, 30_000).
 -define(SWEEP_MS, 3_600_000).
+-define(QUIET_MS, 12_000).            %% after what it heard, this long quiet before it weighs in
+-define(MIN_GAP_MS, 40_000).          %% at most one analysis this often per conversation
+-define(MAX_HEARD, 300).
+-define(FOLLOW_UP_MIN, 3).            %% an approved proposal: the readings checked again after
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
@@ -122,6 +138,12 @@ seen(KeyId, Conv, MsgId) -> gen_server:call(?MODULE, {seen, KeyId, Conv, MsgId})
 -spec add_reply(binary(), binary(), binary()) -> map().
 add_reply(KeyId, Conv, Text) -> gen_server:call(?MODULE, {reply, KeyId, Conv, Text}).
 
+%% A frame for the phone, sent by the companion as it is (protocol 2.3 §9.2:
+%% market.purchase, market.step, ...), queued as a reply of kind frame.
+-spec add_frame(binary(), binary(), map()) -> map().
+add_frame(KeyId, Conv, Frame) when is_map(Frame) ->
+    gen_server:call(?MODULE, {reply, KeyId, Conv, maps:get(<<"type">>, Frame, <<"frame">>), #{kind => frame, frame => Frame}}).
+
 %% The replies after Cursor (a sequence number, or undefined: from the
 %% start), oldest first, at most Limit: {Replies, NewCursor}.
 -spec replies(binary(), binary(), integer() | undefined, pos_integer()) -> {[map()], integer()}.
@@ -130,7 +152,7 @@ replies(KeyId, Conv, Cursor, Limit) ->
         [{_, #{replies := Rs}}] ->
             After = [R || #{seq := S} = R <- lists:reverse(Rs), Cursor =:= undefined orelse S > Cursor],
             Page = lists:sublist(After, Limit),
-            {[maps:with([id, text, at], R) || R <- Page],
+            {[maps:with([id, text, at, kind, proposal, item, frame], R) || R <- Page],
              case Page of [] -> case Cursor of undefined -> 0; C -> C end; _ -> maps:get(seq, lists:last(Page)) end};
         _ -> {[], case Cursor of undefined -> 0; C -> C end}
     end.
@@ -143,10 +165,154 @@ last_seq(KeyId, Conv) ->
         _ -> 0
     end.
 
+%% -- groups and calls (version 2.1) --------------------------------------------------
+
+%% A group's members, as the owner's phone sends them; Owner is the owner's
+%% pseudonym in it.
+-spec set_members(binary(), binary(), map(), [map()], binary()) -> ok.
+set_members(KeyId, Conv, Group, Members, Owner) ->
+    gen_server:call(?MODULE, {members, KeyId, Conv, Group, Members, Owner}).
+
+%% The agent starts or stops listening to a call in the conversation.
+-spec listening(binary(), binary(), boolean(), binary()) -> ok.
+listening(KeyId, Conv, On, By) -> gen_server:call(?MODULE, {listening, KeyId, Conv, On, By}).
+
+%% Something the agent heard and wasn't asked about: a member's message, or a
+%% sentence of the call (From: the speaker's name). It weighs in later, if useful.
+-spec heard(binary(), binary(), binary(), binary()) -> ok.
+heard(KeyId, Conv, From, Text) -> gen_server:cast(?MODULE, {heard, KeyId, Conv, From, Text}).
+
+%% What the agent knows of the conversation: #{group, members, owner, listening, heard}.
+-spec context(binary(), binary()) -> map().
+context(KeyId, Conv) ->
+    C = case catch ets:lookup(?CONVS, {KeyId, Conv}) of [{_, X}] -> X; _ -> #{} end,
+    #{group => maps:get(group, C, null), members => maps:get(members, C, []), owner => maps:get(owner, C, null),
+      listening => maps:get(listening, C, false), heard => lists:reverse(maps:get(heard, C, []))}.
+
+%% A proposal into the conversation: an approval in eagent (kind proposal), and
+%% a reply that the companion shows as a proposal card.
+-spec add_proposal(binary(), binary(), binary()) -> {ok, map()} | {error, term()}.
+add_proposal(KeyId, Conv, Text) ->
+    case key_info(KeyId) of
+        {ok, #{instance := I}} ->
+            Clip = clip(Text, 4000),
+            Action = #{<<"averato">> => #{<<"key">> => KeyId, <<"conversation">> => Conv},
+                       <<"text">> => binary:encode_hex(crypto:hash(sha256, Clip))},
+            case eagent_approvals:request(#{instance => I, kind => proposal, summary => Clip, action => Action}) of
+                {ok, #{id := ApprId}} ->
+                    Extra = case sign_proposal(ApprId, I, Clip) of
+                                {ok, Item} -> #{kind => proposal, proposal => ApprId, item => Item};
+                                none -> #{kind => proposal, proposal => ApprId}
+                            end,
+                    R = gen_server:call(?MODULE, {reply, KeyId, Conv, Clip, Extra}),
+                    {ok, R};
+                E -> E
+            end;
+        error -> {error, no_such_key}
+    end.
+
+%% With hybrid signatures on (the averato_pq backend), the proposal is also
+%% signed by the instance's key over its hash (eagent_proposals), so a signed
+%% decision can bind exactly this proposal (protocol 2.2 §8.3: the item goes
+%% to the phone with the card). Best effort: the conversation never waits on
+%% it, and without the backend nothing changes. -> {ok, Item} | none
+sign_proposal(ApprId, Instance, Text) ->
+    case application:get_env(agents, pq_backend, eagent_pq_none) of
+        eagent_pq_averato ->
+            Body = #{<<"action">> => Text, <<"target">> => Instance, <<"parameters">> => #{},
+                     <<"rationale">> => <<>>, <<"impact">> => <<>>},
+            Exp = list_to_binary(calendar:system_time_to_rfc3339(erlang:system_time(second) + 86400, [{offset, "Z"}])),
+            case catch eagent_proposals:sign(ApprId, Instance, Body, Exp) of
+                {ok, Item} -> {ok, Item};
+                Other -> logger:warning("[averato] proposal ~s not signed: ~0p", [ApprId, Other]), none
+            end;
+        _ -> none
+    end.
+
+%% The owner's decision from the messenger on a proposal of this key and
+%% conversation: recorded in eagent, confirmed in the conversation, and, when
+%% approved, followed through: the readings checked again after a while.
+%%
+%% Protocol 2.2 §8.3: when the proposal was signed and the agent is a member
+%% of the agent network, only a decision item signed by the grant's operator
+%% or one of its approvers counts (eagent_proposals:decide_signed/3); an
+%% unsigned decision is refused. Otherwise (2.1) the owner's word, as before.
+-spec decide(binary(), binary(), binary(), approve | reject, binary()) -> {ok, map()} | {error, term()}.
+decide(KeyId, Conv, ApprId, Action, By) ->
+    decide(KeyId, Conv, ApprId, Action, By, none).
+
+-spec decide(binary(), binary(), binary(), approve | reject, binary(), map() | none) -> {ok, map()} | {error, term()}.
+decide(KeyId, Conv, ApprId, Action, By, Item) ->
+    case catch eagent_approvals:get(ApprId) of
+        {ok, #{kind := <<"proposal">>, instance := I, summary := Text,
+               action := #{<<"averato">> := #{<<"key">> := KeyId, <<"conversation">> := Conv}}} = Appr} ->
+            Members = fun() -> case catch eagent_membership:approvers(I) of {ok, _} = A -> A; _ -> none end end,
+            Decided = case maps:is_key(signed_proposal, Appr) andalso Members() of
+                {ok, Approvers} when is_map(Item) ->
+                    %% the frame's action must be the one signed
+                    ActionB = atom_to_binary(Action),
+                    case catch eagent_proposals:check_item(Item, <<"fvllmp-decision">>) of
+                        {ok, _, [_, _, _, _, ActionB, _]} ->
+                            eagent_proposals:decide_signed(ApprId, Item, Approvers);
+                        _ -> {error, decision_mismatch}
+                    end;
+                {ok, _} -> {error, unsigned_decision};
+                _ -> eagent_approvals:decide(ApprId, Action, By, <<"from the Averato Messenger">>)
+            end,
+            case Decided of
+                {ok, _} ->
+                    Confirm = case Action of
+                        approve ->
+                            _ = eagent_followups:add(I, <<"You proposed, and ", By/binary, " approved: ", Text/binary,
+                                                         "\n\nDid it work? Judge by the LATEST readings (device_metrics recent, the newest values), compared "
+                                                         "with before it was approved; not by averages over a window, which still "
+                                                         "include the time before the fix. Say so in two sentences, with the values.">>,
+                                                     ?FOLLOW_UP_MIN, #{notify => {averato, KeyId, Conv}}),
+                            <<"Approved by ", By/binary, ". Go ahead; I'll check the readings in ",
+                              (integer_to_binary(?FOLLOW_UP_MIN))/binary, " minutes.">>;
+                        reject -> <<"Rejected by ", By/binary, ". I won't pursue it.">>
+                    end,
+                    {ok, add_reply(KeyId, Conv, Confirm)};
+                E -> E
+            end;
+        _ -> {error, not_found}
+    end.
+
+%% answers(Context) -> boolean(): false when the group's scope for the agent
+%% is read only (protocol 2.2 §8.4): it posts nothing there, not even an
+%% analysis of what it heard.
+-spec answers(map()) -> boolean().
+answers(#{group := #{<<"scope">> := #{<<"answer">> := false}}}) -> false;
+answers(_) -> true.
+
+%% The prompt for weighing in on what was heard (pure, for tests).
+-spec analysis_prompt(map(), map(), [map()]) -> binary().
+analysis_prompt(Profile, Ctx, New) ->
+    People = case maps:get(members, Ctx, []) of
+        [] -> <<>>;
+        Ms -> iolist_to_binary(["People: ", lists:join(", ", [case maps:get(<<"id">>, M, null) =:= maps:get(owner, Ctx, x) of
+                                                                 true -> [maps:get(<<"name">>, M, <<"?">>), " (the engineer who decides)"];
+                                                                 false -> maps:get(<<"name">>, M, <<"?">>)
+                                                             end || M <- Ms]), ".\n"])
+    end,
+    Lines = [[time_of(At), " ", From, ": ", T, "\n"] || #{at := At, from := From, text := T} <- New],
+    iolist_to_binary([
+        "[You are the owner agent of ", maps:get(<<"name">>, Profile, <<"this component">>), ", listening to people ",
+        case maps:get(listening, Ctx, false) of true -> "in a call"; false -> "in a group chat" end,
+        " about it. They have not asked you anything. Check what they say against your readings, statistics, "
+        "documents and past incidents, with your tools. Speak only if it helps: an analysis that tells them something "
+        "they don't know, or a proposal: concrete numbered steps for people to carry out, which the engineer who "
+        "decides will approve or reject. You never act yourself. Name a document only if you read it now with your "
+        "tools. Both are shown on phones: plain text, short, no Markdown. Answer in English, in JSON: {\"say\": text or null, "
+        "\"proposal\": text or null}. null and null is a good answer when you have nothing useful.]\n\n",
+        People, "What was said:\n", Lines]).
+
 %% -- notifications -------------------------------------------------------------------
 
 %% An event happened (eagent_events): tell the instance's keys that want it.
 -spec event(map()) -> ok.
+event(#{type := <<"approval.requested">>, data := #{kind := <<"proposal">>}}) ->
+    ok;                                   %% the agent's own proposal: its card in the chat is the notice
 event(#{type := T} = E) when T =:= <<"alert.opened">>; T =:= <<"approval.requested">> ->
     case whereis(?MODULE) of
         undefined -> ok;
@@ -164,7 +330,7 @@ init([]) ->
     averato_rate = ets:new(averato_rate, [named_table, public, set, {write_concurrency, true}]),
     erlang:send_after(?SAVE_MS, self(), save),
     erlang:send_after(?SWEEP_MS, self(), sweep),
-    {ok, #{dir => Dir, dirty => false, last => #{}}}.
+    {ok, #{dir => Dir, dirty => false, last => #{}, timers => #{}, analysing => #{}}}.
 
 handle_call({create_key, I, Person, Notify}, _From, S) ->
     Key = <<"ak_", (binary:encode_hex(crypto:strong_rand_bytes(24), lowercase))/binary>>,
@@ -191,6 +357,18 @@ handle_call({revoke, I, KeyId}, _From, S) ->
             {reply, ok, dirty(S)};
         [] -> {reply, {error, not_found}, S}
     end;
+handle_call({members, KeyId, Conv, Group, Members, Owner}, _From, S) ->
+    C = conv(KeyId, Conv),
+    ets:insert(?CONVS, {{KeyId, Conv}, C#{group => Group, members => Members, owner => Owner, at => now_ms()}}),
+    {reply, ok, dirty(S)};
+handle_call({listening, KeyId, Conv, On, By}, _From, S) ->
+    C = conv(KeyId, Conv),
+    ets:insert(?CONVS, {{KeyId, Conv}, C#{listening => On, at => now_ms()}}),
+    logger:notice("[averato] ~s ~s listening in ~s (~s)", [KeyId, case On of true -> "started"; false -> "stopped" end, Conv, By]),
+    {reply, ok, case On of true -> dirty(S); false -> schedule(KeyId, Conv, 0, dirty(S)) end};
+handle_call({reply, KeyId, Conv, Text, Extra}, _From, S) ->
+    {R, S1} = put_reply(KeyId, Conv, Text, Extra, S),
+    {reply, R, S1};
 handle_call({seen, KeyId, Conv, MsgId}, _From, S) ->
     C = conv(KeyId, Conv),
     Seen = maps:get(seen, C),
@@ -205,6 +383,14 @@ handle_call({reply, KeyId, Conv, Text}, _From, S) ->
     {reply, R, S1};
 handle_call(_, _From, S) -> {reply, {error, unknown}, S}.
 
+handle_cast({heard, KeyId, Conv, From, Text}, S) ->
+    C = conv(KeyId, Conv),
+    Line = #{at => now_ms(), from => From, text => clip(Text, 2000)},
+    ets:insert(?CONVS, {{KeyId, Conv}, C#{heard => lists:sublist([Line | maps:get(heard, C, [])], ?MAX_HEARD),
+                                          new_heard => maps:get(new_heard, C, 0) + 1, at => now_ms()}}),
+    {noreply, schedule(KeyId, Conv, ?QUIET_MS, dirty(S))};
+handle_cast({analysed, Key}, #{analysing := A} = S) ->
+    {noreply, S#{analysing := maps:remove(Key, A)}};
 handle_cast({event, #{type := T, instance := I} = E}, #{last := Last} = S) ->
     Now = now_ms(),
     Keys = [K || {_, #{instance := In, notify := true} = K} <- ets:tab2list(?KEYS), In =:= I],
@@ -219,6 +405,19 @@ handle_cast({event, #{type := T, instance := I} = E}, #{last := Last} = S) ->
     {noreply, S1};
 handle_cast(_, S) -> {noreply, S}.
 
+handle_info({analyse, {KeyId, Conv} = Key}, #{timers := Ts, analysing := A} = S) ->
+    S1 = S#{timers := maps:remove(Key, Ts)},
+    C = conv(KeyId, Conv),
+    N = maps:get(new_heard, C, 0),
+    case {N > 0 andalso answers(context(KeyId, Conv)), maps:is_key(Key, A), key_info(KeyId)} of
+        {true, false, {ok, Info}} ->
+            New = lists:reverse(lists:sublist(maps:get(heard, C, []), N)),
+            ets:insert(?CONVS, {Key, C#{new_heard => 0, analysed_at => now_ms()}}),
+            Self = self(),
+            spawn(fun() -> _ = (catch analyse(Info, KeyId, Conv, New)), gen_server:cast(Self, {analysed, Key}) end),
+            {noreply, S1#{analysing := A#{Key => true}}};
+        _ -> {noreply, S1}
+    end;
 handle_info(save, S) ->
     erlang:send_after(?SAVE_MS, self(), save),
     {noreply, save(S)};
@@ -234,13 +433,65 @@ terminate(_, S) -> _ = save(S), ok.
 
 %% -- helpers ------------------------------------------------------------------------------
 
-put_reply(KeyId, Conv, Text, S) ->
+put_reply(KeyId, Conv, Text, S) -> put_reply(KeyId, Conv, Text, #{}, S).
+
+put_reply(KeyId, Conv, Text, Extra, S) ->
     C = #{seq := Seq0, replies := Rs} = conv(KeyId, Conv),
     Seq = Seq0 + 1,
-    R = #{id => <<"r-", (integer_to_binary(Seq))/binary>>, seq => Seq, text => clip(Text),
+    R = (maps:with([kind, proposal, item, frame], Extra))#{id => <<"r-", (integer_to_binary(Seq))/binary>>, seq => Seq, text => clip(Text),
           at => list_to_binary(calendar:system_time_to_rfc3339(now_ms(), [{unit, millisecond}, {offset, "Z"}]))},
     ets:insert(?CONVS, {{KeyId, Conv}, C#{seq := Seq, replies := lists:sublist([R | Rs], ?MAX_REPLIES), at := now_ms()}}),
     {R, dirty(S)}.
+
+%% Weigh in on what was heard: QUIET_MS after the last thing, but no sooner
+%% than MIN_GAP_MS after the last analysis (Delay 0: as soon as allowed).
+schedule(KeyId, Conv, Delay, #{timers := Ts} = S) ->
+    Key = {KeyId, Conv},
+    _ = case maps:get(Key, Ts, undefined) of undefined -> ok; Ref -> erlang:cancel_timer(Ref) end,
+    Last = maps:get(analysed_at, conv(KeyId, Conv), 0),
+    At = max(now_ms() + Delay, Last + ?MIN_GAP_MS),
+    S#{timers := Ts#{Key => erlang:send_after(max(0, At - now_ms()), self(), {analyse, Key})}}.
+
+%% The model weighs what was heard against what it knows; what it has to say
+%% goes into the conversation.
+analyse(#{instance := I} = Info, KeyId, Conv, New) ->
+    Profile = case catch device_profiles:get_profile(I) of {ok, P} -> P; _ -> #{} end,
+    Prompt = analysis_prompt(Profile, context(KeyId, Conv), New),
+    Schema = #{<<"type">> => <<"object">>, <<"required">> => [<<"say">>, <<"proposal">>],
+               <<"properties">> => #{<<"say">> => #{<<"type">> => [<<"string">>, <<"null">>]},
+                                     <<"proposal">> => #{<<"type">> => [<<"string">>, <<"null">>]}}},
+    Opts = #{conversation => <<"averato:", KeyId/binary, ":", Conv/binary>>,
+             requester => <<"averato:", (maps:get(person, Info, <<"owner">>))/binary>>,
+             work => #{output_schema => Schema}},
+    case catch eagent_chat:chat(I, Prompt, Opts) of
+        {ok, #{reply := R}} ->
+            case catch jsx:decode(R, [return_maps]) of
+                #{} = M ->
+                    case maps:get(<<"say">>, M, null) of
+                        Say when is_binary(Say), Say =/= <<>> -> add_reply(KeyId, Conv, Say);
+                        _ -> ok
+                    end,
+                    case maps:get(<<"proposal">>, M, null) of
+                        Pr when is_binary(Pr), Pr =/= <<>> -> add_proposal(KeyId, Conv, Pr);
+                        _ -> ok
+                    end;
+                _ -> logger:notice("[averato] an analysis that isn't JSON: ~0p", [R])
+            end;
+        Other -> logger:notice("[averato] an analysis failed: ~0p", [Other])
+    end.
+
+key_info(KeyId) ->
+    case [K || {_, #{id := Id} = K} <- tab(?KEYS), Id =:= KeyId] of
+        [K | _] -> {ok, K};
+        [] -> error
+    end.
+
+time_of(Ms) ->
+    {_, {H, M, Sec}} = calendar:system_time_to_universal_time(Ms, millisecond),
+    io_lib:format("[~2..0B:~2..0B:~2..0B]", [H, M, Sec]).
+
+clip(T, N) when is_binary(T), byte_size(T) > N -> <<(binary:part(T, 0, N - 3))/binary, "...">>;
+clip(T, _) -> T.
 
 conv(KeyId, Conv) ->
     case ets:lookup(?CONVS, {KeyId, Conv}) of

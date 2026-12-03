@@ -4888,6 +4888,450 @@
     }
    }
   },
+  "/api/v1/instances/{id}/membership": {
+   "get": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "The instance's membership of the agent network",
+    "description": "What is kept for this instance: the bundle it carries (formats v0.2 §2.5), assembled with its own Charter acceptances and node delegation, or member false. Needs EAGENT_PQ=averato.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{member: true, bundle}, or {member: false, agent}: the agent's identity and public keys (made on the first request), for its operator's grant"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Keep the operator's membership parts",
+    "description": "The operator's signed parts: grant, operator (with its Charter acceptances), attestations, feeds. Checked before they are kept: the grant names this instance's agent, is signed by the operator, hashes its terms and hasn't ended; the operator's identity matches its keys; the acceptances and attestations are the operator's.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "grant",
+         "operator"
+        ],
+        "properties": {
+         "grant": {
+          "type": "object"
+         },
+         "operator": {
+          "type": "object"
+         },
+         "attestations": {
+          "type": "array",
+          "items": {
+           "type": "object"
+          }
+         },
+         "feeds": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{stored: true}"
+     },
+     "400": {
+      "description": "{error}: why the parts were refused"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/membership/public": {
+   "get": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "The agent's public profile",
+    "description": "What the owner chose to show when the agent is published (formats v0.2 §2.6): name, title, description, skills, messenger. Never the instance's own profile.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{public_profile} or {public_profile: null}"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Set the agent's public profile",
+    "description": "The agent must be a member. name is required; title up to 120 characters, description up to 1000, at most 20 skills of up to 40 characters; messenger {url: https://…, agent} optional. Other fields are dropped. JSON null removes it.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "skills": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "messenger": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{stored: true}"
+     },
+     "400": {
+      "description": "{error}"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/membership/witness": {
+   "get": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "The operator's witness delegation for the owner's phone",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "description": "The fvllmp-feed-freshness delegation (operator.sh freshness) naming the owner's phone as witness of the operator's revocation feed, and the mirrors its statements go to (protocol 2.3 §8.5).",
+    "responses": {
+     "200": {
+      "description": "{witness} or {witness: null}"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Set the operator's witness delegation",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "description": "Checked: signed by the grant's operator, not ended; 1 to 5 https mirrors. The companion sends it to the phone as feed.witness once the channel is sealed; the phone keeps it only if it names that phone's own account. JSON null removes it.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "delegation",
+         "mirrors"
+        ],
+        "properties": {
+         "delegation": {
+          "type": "object"
+         },
+         "mirrors": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{stored: true}"
+     },
+     "400": {
+      "description": "{error}"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/publication": {
+   "get": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "The agent's publication, for an index",
+    "description": "{format: fvllmp-profile/0.1, profile: the signed fvllmp-profile item, bundle, agent_hash}: what the owner PUTs to an index at /profiles/<agent_hash> (formats v0.2 §2.6). eagent itself sends nothing anywhere.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The publication"
+     },
+     "404": {
+      "description": "Not a member, or no public profile"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/market": {
+   "get": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "The agent's market: offers forwarded to it, its purchases",
+    "description": "Offers the owner forwarded to the agent over the paired channel (protocol 2.3 §9.1, checked: the seller's signature, the terms' hash, a relay contract by both), and the agent's purchases with their state (sent, accepted, declined).",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{offers: [{offer_sha256, terms, from_name, via}], purchases: {deal_ref: ...}}"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/market/buy": {
+   "post": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Buy from an offer forwarded to the agent",
+    "description": "The agent's purchase (market formats v0.2 §4), signed by its instance key, only within its grant (market:buy) and budget (per_purchase, categories, per_period over period_days), and queued as market.purchase for the owner's phone.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "offer_sha256",
+         "quantity"
+        ],
+        "properties": {
+         "offer_sha256": {
+          "type": "string"
+         },
+         "quantity": {
+          "type": "integer",
+          "minimum": 1
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{sent: true, deal_ref}"
+     },
+     "400": {
+      "description": "{error}: why not (no_market_buy, above_per_purchase, above_per_period, category_not_in_budget, ...)"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/market/sell": {
+   "post": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Offer something the agent sells",
+    "description": "The agent's own offer (market formats v0.2 §2), signed by its instance key, only with market:sell in its grant; seller_account is set to the agent's own chain account. Queued as market.offer for the owner's phone, where the owner chooses whom to send it to. Purchases of it come back as market.purchase-in and are checked, countersigned or declined by eagent.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "terms",
+         "days"
+        ],
+        "properties": {
+         "terms": {
+          "type": "object",
+          "description": "title, description, category, charter_categories, price (µAVER per unit, string), quantity, delivery, relay_fee_max, lock_hours (at most 1440)"
+         },
+         "days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{sent: true, offer_sha256}"
+     },
+     "400": {
+      "description": "{error}: no_market_sell, no_paired_phone, bad_terms, ..."
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/market/decide": {
+   "post": {
+    "tags": [
+     "averato"
+    ],
+    "summary": "Decide one of the agent's deals: release, refund, dispute or cancel",
+    "description": "The owner's judgement (eagent never takes these by itself): approve release or refund on a held deal; dispute a held deal, the buyer only, before the time lock; cancel an opened deal before it is held. The escrow step is asked for (market.step) and signed as every step.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "deal",
+         "decision"
+        ],
+        "properties": {
+         "deal": {
+          "type": "string"
+         },
+         "decision": {
+          "type": "string",
+          "enum": [
+           "release",
+           "refund",
+           "dispute",
+           "cancel"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{asked: step}"
+     },
+     "400": {
+      "description": "{error}: not_when, only_the_buyer_disputes, no_chain_state_yet, ..."
+     }
+    }
+   }
+  },
   "/api/v1/averato/pairings": {
    "get": {
     "summary": "Every pairing with its secret, for the companion (eagent-peer)",

@@ -6,7 +6,7 @@
 -module(eagent_followups).
 -behaviour(gen_server).
 
--export([start_link/0, add/3, pending/1]).
+-export([start_link/0, add/3, add/4, pending/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(TAB, eagent_followups).        %% {Id, #{instance, question, due, asked_at}}
@@ -16,7 +16,12 @@
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 -spec add(binary(), binary(), pos_integer()) -> {ok, map()} | {error, binary()}.
-add(Inst, Question, Minutes) -> gen_server:call(?MODULE, {add, Inst, Question, Minutes}).
+add(Inst, Question, Minutes) -> add(Inst, Question, Minutes, #{}).
+
+%% Opts: notify => {averato, KeyId, Conversation}: the answer also goes into
+%% that Averato conversation (a proposal approved in a chat, followed through).
+-spec add(binary(), binary(), pos_integer(), map()) -> {ok, map()} | {error, binary()}.
+add(Inst, Question, Minutes, Opts) -> gen_server:call(?MODULE, {add, Inst, Question, Minutes, Opts}).
 
 -spec pending(binary()) -> [map()].
 pending(Inst) -> [F || {_, #{instance := I} = F} <- ets:tab2list(?TAB), I =:= Inst].
@@ -28,13 +33,16 @@ init([]) ->
     erlang:send_after(?TICK_MS, self(), tick),
     {ok, #{dir => Dir}}.
 
-handle_call({add, Inst, Q, Min}, _From, S) ->
+handle_call({add, Inst, Q, Min}, From, S) ->
+    handle_call({add, Inst, Q, Min, #{}}, From, S);
+handle_call({add, Inst, Q, Min, Opts}, _From, S) ->
     case length(pending(Inst)) >= ?MAX_PER_INSTANCE of
         true -> {reply, {error, <<"5 follow-ups are waiting already">>}, S};
         false ->
             Id = <<"fu_", (binary:encode_hex(crypto:strong_rand_bytes(5), lowercase))/binary>>,
             Due = erlang:system_time(millisecond) + Min * 60_000,
-            F = #{id => Id, instance => Inst, question => Q, due => Due, asked_at => erlang:system_time(millisecond)},
+            F = (maps:with([notify], Opts))#{id => Id, instance => Inst, question => Q, due => Due,
+                                             asked_at => erlang:system_time(millisecond)},
             ets:insert(?TAB, {Id, F}),
             save(S),
             eagent_events:emit(<<"follow_up.planned">>, Inst, #{id => Id, question => Q, due => Due}),
@@ -55,12 +63,16 @@ handle_info(_, S) -> {noreply, S}.
 
 terminate(_, S) -> save(S), ok.
 
-answer(#{id := Id, instance := Inst, question := Q}) ->
+answer(#{id := Id, instance := Inst, question := Q} = F) ->
     R = (catch eagent_chat:chat(Inst, <<"[A follow-up you planned earlier: answer it from the values now.]\n\n", Q/binary>>,
                                 #{requester => <<"follow_up">>})),
     Reply = case R of
         {ok, #{reply := Rep}} -> Rep;
         Other -> iolist_to_binary(io_lib:format("the follow-up could not be answered: ~0p", [Other]))
+    end,
+    case F of
+        #{notify := {averato, KeyId, Conv}} -> catch eagent_averato:add_reply(KeyId, Conv, Reply);
+        _ -> ok
     end,
     eagent_events:emit(<<"follow_up.answered">>, Inst, #{id => Id, question => Q, answer => Reply}).
 

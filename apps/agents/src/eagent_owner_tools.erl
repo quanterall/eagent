@@ -10,6 +10,19 @@
 %%   follow_up         ask itself a question again later ("check again in 30
 %%                     minutes"), run through the pipeline then
 %%                     (eagent_followups); its answer goes on the timeline
+%%   call_agent        ask another member of the agent network (formats v0.2
+%%                     §4), only one its owner listed in the profile's
+%%                     a2a_targets: [{name, id, url}]; the answer counts only
+%%                     with the target's signed receipt (eagent_a2a_call)
+%%   market_offers     the offers its owner forwarded to it (protocol 2.3 §9)
+%%   market_buy        buy from one of them, within its grant and budget
+%%                     (eagent_market:buy/3); the owner's phone asks the owner
+%%                     before passing it on, unless the owner chose otherwise
+%%   market_sell       offer something it sells (eagent_market:sell/3); the
+%%                     owner chooses on the phone whom it goes to
+%%   market_deals      its deals and their state on the chain
+%%   market_decide     release, refund, dispute or cancel one of its deals,
+%%                     only as its state and role allow (eagent_market:decide/3)
 %%   remember          a short note into its own documentation, found by
 %%                     knowledge_base_retrieval from then on; on the timeline
 %%                     too, so the owner sees what it noted
@@ -45,6 +58,39 @@ schemas() ->
           "you answer it then, from the values at that time; the answer goes on your timeline (and to your owner if "
           "it needs them). 5 to 1440 minutes; at most 5 waiting.">>,
         #{<<"in_minutes">> => Int, <<"question">> => Str}, [<<"in_minutes">>, <<"question">>]),
+      call_agent => S(<<"call_agent">>,
+        <<"Ask another agent of the agent network a question and get its answer. Only the agents your owner listed "
+          "for you (by name); the answer comes with that agent's signed receipt. Use it for what that agent knows "
+          "and you don't.">>,
+        #{<<"agent">> => Str#{<<"description">> => <<"The name of one of your listed agents">>},
+          <<"question">> => Str}, [<<"agent">>, <<"question">>]),
+      market_offers => S(<<"market_offers">>,
+        <<"The offers your owner forwarded to you: what, the price per unit (AVER), how many, from whom, via which "
+          "relay. Use it before market_buy.">>, #{}, []),
+      market_buy => S(<<"market_buy">>,
+        <<"Buy from an offer your owner forwarded to you, within your budget (per purchase, per period, categories). "
+          "Your owner's phone asks your owner before passing it on, unless they chose otherwise; the seller then "
+          "accepts or declines. Only buy what your owner asked for, or clearly needs.">>,
+        #{<<"offer">> => Str#{<<"description">> => <<"offer_sha256, from market_offers">>},
+          <<"quantity">> => Int}, [<<"offer">>, <<"quantity">>]),
+      market_sell => S(<<"market_sell">>,
+        <<"Offer something you sell: title, description, category, price per unit in AVER, how many, delivery, the "
+          "escrow's time lock in hours, and how many days the offer stands. Your owner chooses on their phone whom it "
+          "goes to. Only what your owner asked you to sell.">>,
+        #{<<"title">> => Str, <<"description">> => Str, <<"category">> => Str,
+          <<"price_aver">> => #{<<"type">> => <<"number">>}, <<"quantity">> => Int, <<"delivery">> => Str,
+          <<"lock_hours">> => Int, <<"days">> => Int},
+        [<<"title">>, <<"category">>, <<"price_aver">>, <<"quantity">>, <<"delivery">>]),
+      market_deals => S(<<"market_deals">>,
+        <<"Your deals, as buyer or seller: the price, and their state on the chain (opened, held, released, "
+          "refunded, cancelled; paid, disputed, the time lock).">>, #{}, []),
+      market_decide => S(<<"market_decide">>,
+        <<"Decide one of your deals: release (the goods or service arrived: the seller is paid), refund, dispute "
+          "(as buyer, before the time lock), or cancel (before it is held). Only when you are sure, or your owner "
+          "said so: these move money.">>,
+        #{<<"deal">> => Str#{<<"description">> => <<"the deal's ref, from market_deals">>},
+          <<"decision">> => #{<<"type">> => <<"string">>, <<"enum">> => [<<"release">>, <<"refund">>, <<"dispute">>, <<"cancel">>]}},
+        [<<"deal">>, <<"decision">>]),
       remember => S(<<"remember">>,
         <<"Note something worth knowing next time in your own documentation: a finding, what fixed a problem, a "
           "fact about your device. Found by knowledge_base_retrieval from then on; your owner sees it on your "
@@ -61,6 +107,76 @@ tool(Name, Args) ->
         _ -> {error, iolist_to_binary([atom_to_list(Name), " is only for eagent instances"])}
     end.
 
+run(call_agent, A, Id, P) ->
+    Name = text(<<"agent">>, A, 80),
+    Q = text(<<"question">>, A, ?MAX_TEXT),
+    Targets = [T || #{<<"id">> := _, <<"url">> := _} = T <- maybe_list(maps:get(<<"a2a_targets">>, P, []))],
+    case [T || T <- Targets, string:lowercase(maps:get(<<"name">>, T, <<>>)) =:= string:lowercase(Name)] of
+        [] -> {error, iolist_to_binary(["no listed agent named ", Name, "; listed: ",
+                                        lists:join(<<", ">>, [maps:get(<<"name">>, T, <<"?">>) || T <- Targets])])};
+        [#{<<"id">> := TId, <<"url">> := Url} | _] when Q =/= <<>> ->
+            case catch eagent_a2a_call:call(Id, #{id => TId, url => Url}, Q, #{}) of
+                {ok, #{answer := Ans}} -> {ok, #{<<"agent">> => Name, <<"answer">> => Ans, <<"receipt">> => <<"checked">>}};
+                {error, Why} -> {error, iolist_to_binary(io_lib:format("~s couldn't be asked: ~0p", [Name, Why]))};
+                Other -> {error, iolist_to_binary(io_lib:format("~0p", [Other]))}
+            end;
+        _ -> {error, <<"a question is needed">>}
+    end;
+run(market_offers, _A, Id, _P) ->
+    Offers = maps:fold(fun(Sha, #{<<"offer">> := #{<<"body">> := T}} = O, Acc) ->
+                           [#{<<"offer">> => Sha, <<"title">> => maps:get(<<"title">>, T, null),
+                              <<"category">> => maps:get(<<"category">>, T, null),
+                              <<"price_aver">> => aver(maps:get(<<"price">>, T, <<"0">>)),
+                              <<"quantity">> => maps:get(<<"quantity">>, T, null),
+                              <<"delivery">> => maps:get(<<"delivery">>, T, null),
+                              <<"from">> => maps:get(<<"from_name">>, O, null),
+                              <<"via_relay">> => maps:get(<<"relay">>, O, null) =/= null} | Acc] end,
+                       [], case catch eagent_market:offers(Id) of M when is_map(M) -> M; _ -> #{} end),
+    {ok, #{<<"offers">> => Offers}};
+run(market_buy, A, Id, _P) ->
+    case {maps:get(<<"offer">>, A, null), maps:get(<<"quantity">>, A, null)} of
+        {Sha, Q} when is_binary(Sha), is_integer(Q), Q > 0 ->
+            case catch eagent_market:buy(Id, Sha, Q) of
+                {ok, #{deal_ref := Ref}} ->
+                    {ok, #{<<"sent">> => true, <<"deal_ref">> => Ref,
+                           <<"next">> => <<"Your owner's phone passes it on (asking them first unless they chose otherwise); "
+                                           "the seller accepts or declines.">>}};
+                {error, Why} -> {error, iolist_to_binary(io_lib:format("not bought: ~0p", [Why]))};
+                Other -> {error, iolist_to_binary(io_lib:format("~0p", [Other]))}
+            end;
+        _ -> {error, <<"offer (from market_offers) and a quantity of at least 1">>}
+    end;
+run(market_sell, A, Id, _P) ->
+    Price = case maps:get(<<"price_aver">>, A, null) of
+                N when is_number(N), N > 0 -> integer_to_binary(round(N * 1000000));
+                _ -> throw({error, <<"price_aver: a positive number">>})
+            end,
+    Terms = #{<<"title">> => text(<<"title">>, A, 120), <<"description">> => maps:get(<<"description">>, A, <<>>),
+              <<"category">> => text(<<"category">>, A, 40), <<"charter_categories">> => [], <<"price">> => Price,
+              <<"quantity">> => maps:get(<<"quantity">>, A, 1), <<"delivery">> => text(<<"delivery">>, A, 300),
+              <<"lock_hours">> => maps:get(<<"lock_hours">>, A, 336)},
+    case catch eagent_market:sell(Id, Terms, maps:get(<<"days">>, A, 14)) of
+        {ok, #{offer_sha256 := Sha}} -> {ok, #{<<"offered">> => true, <<"offer">> => Sha,
+                                              <<"next">> => <<"Your owner chooses on their phone whom it goes to.">>}};
+        {error, Why} -> {error, iolist_to_binary(io_lib:format("not offered: ~0p", [Why]))};
+        Other -> {error, iolist_to_binary(io_lib:format("~0p", [Other]))}
+    end;
+run(market_deals, _A, Id, _P) ->
+    Ds = maps:fold(fun(Ref, D, Acc) ->
+                       C = maps:get(<<"chain">>, D, #{}),
+                       [#{<<"deal">> => Ref, <<"role">> => maps:get(<<"role">>, D, null),
+                          <<"price_aver">> => aver(maps:get(<<"price">>, D, <<"0">>)),
+                          <<"state">> => maps:get(<<"state">>, C, <<"not on the chain yet">>),
+                          <<"paid">> => maps:get(<<"paid">>, C, null), <<"disputed">> => maps:get(<<"disputed">>, C, null),
+                          <<"lock_until">> => maps:get(<<"lock_until">>, C, null)} | Acc] end,
+                   [], case catch eagent_market:deals(Id) of M when is_map(M) -> M; _ -> #{} end),
+    {ok, #{<<"deals">> => Ds}};
+run(market_decide, A, Id, _P) ->
+    case catch eagent_market:decide(Id, text(<<"deal">>, A, 64), text(<<"decision">>, A, 16)) of
+        {ok, Step} -> {ok, #{<<"asked">> => Step, <<"next">> => <<"Your owner's phone has the Ledger prepare it; you sign it.">>}};
+        {error, Why} -> {error, iolist_to_binary(io_lib:format("not done: ~0p", [Why]))};
+        Other -> {error, iolist_to_binary(io_lib:format("~0p", [Other]))}
+    end;
 run(instance_history, A, Id, _P) ->
     Days = clamp(maps:get(<<"days">>, A, 30), 1, 90),
     Since = now_ms() - Days * 86_400_000,
@@ -156,6 +272,11 @@ clip(T) -> T.
 
 clamp(N, Lo, Hi) when is_integer(N) -> max(Lo, min(Hi, N));
 clamp(_, _, Hi) -> min(30, Hi).
+
+maybe_list(L) when is_list(L) -> L;
+maybe_list(_) -> [].
+
+aver(P) -> try binary_to_integer(P) / 1000000 catch _:_ -> null end.
 
 catch_list(F) -> case catch F() of L when is_list(L) -> L; _ -> [] end.
 

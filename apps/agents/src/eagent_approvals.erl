@@ -11,6 +11,10 @@
 %%   procedure  a learned procedure qualified for the fast path; with
 %%              approval.procedures it waits as "awaiting_approval" instead
 %%              of going live. Approved: committed; rejected: retired.
+%%   proposal   a plan for people to carry out (eagent_averato: an agent in a
+%%              chat or a call proposes; the engineer approves from the
+%%              messenger). Nothing runs: the decision is recorded, and the
+%%              agent follows it through.
 %%   api_url    a client team asks for an API base URL outside what it may
 %%              call (eagent_client_urls:propose/3); decided by the operator.
 %%              Approved: the client may call URLs under it, and the
@@ -27,7 +31,7 @@
 -module(eagent_approvals).
 -behaviour(gen_server).
 
--export([start_link/0, policy/1, request/1, list/1, decide/4, get/1, forget/1]).
+-export([start_link/0, policy/1, request/1, list/1, decide/4, get/1, forget/1, annotate/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 -compile({no_auto_import, [get/1]}).
 
@@ -95,6 +99,8 @@ decide(Id, Decision, By, Note) ->
             New = case Decision of approve -> <<"committed">>; reject -> <<"retired">> end,
             _ = fast_path:set_status(ProcId, New),
             finish(A, #{status => case Decision of approve -> <<"approved">>; reject -> <<"rejected">> end});
+        {ok, #{kind := <<"proposal">>} = A} ->
+            finish(A, #{status => case Decision of approve -> <<"approved">>; reject -> <<"rejected">> end});
         {ok, #{kind := <<"api_url">>, client := Client, url := Url, instance := Inst} = A} when Decision =:= approve ->
             ok = eagent_client_urls:approve(Client, Url),
             Applied = case catch device_profiles:get_profile(Inst) of
@@ -107,6 +113,12 @@ decide(Id, Decision, By, Note) ->
         Err ->
             Err
     end.
+
+%% annotate(Id, Fields): add fields to a request (a signed proposal, a signed
+%% decision), without deciding it.
+-spec annotate(binary(), map()) -> {ok, map()} | {error, not_found}.
+annotate(Id, Fields) ->
+    gen_server:call(?MODULE, {annotate, Id, Fields}).
 
 %% An instance is gone: its pending requests are cancelled (never run).
 -spec forget(binary()) -> ok.
@@ -162,6 +174,15 @@ handle_call({claim, Id, Decision, By, Note}, _From, S) ->
             {reply, {error, {not_pending, St}}, S};
         [] ->
             {reply, {error, not_found}, S}
+    end;
+handle_call({annotate, Id, Fields}, _From, S) ->
+    case ets:lookup(?TAB, Id) of
+        [{_, A}] ->
+            A1 = maps:merge(A, Fields),
+            ets:insert(?TAB, {Id, A1}),
+            save(S),
+            {reply, {ok, A1}, S};
+        [] -> {reply, {error, not_found}, S}
     end;
 handle_call({finish, Id, Fields}, _From, S) ->
     case ets:lookup(?TAB, Id) of

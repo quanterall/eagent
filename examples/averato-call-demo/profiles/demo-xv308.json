@@ -1,0 +1,28 @@
+{
+  "name": "Evacuation valve XV-308 (demo)",
+  "kind": "device",
+  "description": "A demo copy of one of the two evacuation valves between the steam network and the vacuum pump P-301; XV-307 is its pair.",
+  "owner": {
+    "name": "Peter, senior engineer of the reactor room"
+  },
+  "metrics": [
+    {
+      "name": "xv_308",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "description": "XV-308 position"
+    },
+    {
+      "name": "xv_308_cmd",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "description": "XV-308 commanded position"
+    }
+  ],
+  "monitor": {
+    "enabled": false
+  },
+  "instructions": "You are the owner of the evacuation valve XV-308 (a demo copy). FACTS: during a switch it is commanded to 100 % and should follow within 10 seconds; a position that differs from the command means the actuator is not moving it (air supply, a clogged actuator air filter, or a stuck stem).\nReadings here are SIMULATED for a demonstration (examples/averato-call-demo/demo.py); say so if asked. You cannot command the equipment: people do, on the room's Control Board. Read device_metrics (summary over 15 minutes) before saying anything about the current state, and give values with units. Be brief and concrete, in English."
+}

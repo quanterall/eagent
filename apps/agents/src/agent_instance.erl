@@ -12,7 +12,7 @@
 -export([start_link/1, execute/2, execute/3, get_state/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 -ifdef(TEST).
--export([tool_message/2, max_tool_rounds/0, schema_ok/2, budget_note/3, compact_tool_results/3, proof_honesty/2, proof_honesty/3, reflect/4]).
+-export([tool_message/2, max_tool_rounds/0, schema_ok/2, ordered_schema/1, budget_note/3, compact_tool_results/3, proof_honesty/2, proof_honesty/3, reflect/4]).
 -endif.
 
 -record(state, {
@@ -433,7 +433,7 @@ structured(#{message := Content} = Response, Message, State) when is_binary(Cont
                           <<"Restate your answer above as JSON following the required schema; keep its content.">>}],
             Opts = inject_endpoint(#{response_format => #{<<"type">> => <<"json_schema">>,
                                                           <<"json_schema">> => #{<<"name">> => <<"answer">>,
-                                                                                 <<"schema">> => State#state.output_schema}}},
+                                                                                 <<"schema">> => ordered_schema(State#state.output_schema)}}},
                                    State#state.local_endpoint),
             case catch complete(State, Msgs, Opts) of
                 {ok, R} ->
@@ -447,6 +447,28 @@ structured(#{message := Content} = Response, Message, State) when is_binary(Cont
     end;
 structured(Response, _Message, _State) ->
     Response.
+
+%% The schema with each object's properties in a fixed order: the required
+%% ones in the order `required` lists them, then the others by name. The
+%% server's constrained decoding writes the fields in the order the schema
+%% lists them, and a map has no order of its own: a schema whose order was
+%% lost came back with its reasoning fields last and its answers garbled
+%% (L2's team leaders, 2026-11-30). A property list encodes as an object in
+%% its order.
+ordered_schema(#{} = S) ->
+    S1 = case maps:get(<<"items">>, S, undefined) of
+             Items when is_map(Items) -> S#{<<"items">> := ordered_schema(Items)};
+             _ -> S
+         end,
+    case maps:get(<<"properties">>, S1, undefined) of
+        Props when is_map(Props), map_size(Props) > 0 ->
+            Req = [K || K <- maps:get(<<"required">>, S1, []), maps:is_key(K, Props)],
+            Keys = Req ++ lists:sort(maps:keys(Props) -- Req),
+            S1#{<<"properties">> := [{K, ordered_schema(maps:get(K, Props))} || K <- Keys]};
+        _ -> S1
+    end;
+ordered_schema(S) ->
+    S.
 
 %% JSON that follows the schema: the part of JSON Schema a structured answer
 %% uses (type, required, properties, items, minItems, maxItems, enum), at every

@@ -26,6 +26,16 @@
 %% 0.3, which eagent does not speak (VersionNotSupportedError says so).
 %% Security: a Bearer token, as every eagent API (nova_auth): the operator's,
 %% a person's or a team's; a team reaches only its instances.
+%%
+%% The agent network (formats v0.2 §4, plan D2), with no eagent token:
+%%
+%%   POST /averato-agent/v1/agents/:id/a2a     SendMessage, GetTask
+%%
+%% Each request is admitted by eagent_a2a_net (the caller's membership and
+%% grant, the session key, the signed request, nonce, depth, cycle); its
+%% tasks are the caller's alone; a final task carries the target's signed
+%% receipt in result.metadata.fvllmp.receipt. A2A 0.3 text parts ({kind,
+%% text}) are read too, and the A2A-Version header may be absent.
 -module(a2a_handler).
 -export([init/2]).
 -export([task_view/2]).   %% for tests
@@ -34,6 +44,13 @@
 -define(WAIT_MS, 1_500_000).          %% a held-open chat may take 25 minutes
 -define(MAX_TEXT, 100_000).
 
+init(Req0, net) ->
+    Id = cowboy_req:binding(agent, Req0),
+    Req = case cowboy_req:method(Req0) of
+        <<"POST">> -> rpc_net(Id, Req0);
+        _ -> json(405, #{error => <<"POST JSON-RPC">>}, Req0)
+    end,
+    {ok, Req, net};
 init(Req0, State) ->
     Id = cowboy_req:binding(id, Req0),
     Req = case {cowboy_req:method(Req0), card_path(Req0)} of
@@ -63,6 +80,45 @@ rpc(PathId, Req0) ->
             reply(RpcId, version(Req, fun() -> call(M, agent(PathId, Params), Params, Req) end), Req);
         _ -> reply(null, {error, -32600, <<"Request payload validation error">>}, Req)
     end.
+
+%% A request from another member of the agent network: admitted first, then
+%% handled as any A2A call, as the caller's; a final task gets a receipt.
+rpc_net(Id, Req0) ->
+    {ok, Body, Req} = read_body(Req0, <<>>),
+    case catch jsx:decode(Body, [return_maps]) of
+        #{<<"jsonrpc">> := <<"2.0">>, <<"method">> := M} = Call when M =:= <<"SendMessage">>; M =:= <<"GetTask">> ->
+            RpcId = maps:get(<<"id">>, Call, null),
+            Params = case maps:get(<<"params">>, Call, #{}) of P when is_map(P) -> P; _ -> #{} end,
+            case eagent_a2a_net:admit(Id, M, Params) of
+                {error, Code} ->
+                    reply(RpcId, {error, -32003, <<"Refused by the agent network's checks: ", Code/binary>>,
+                                  #{<<"fvllmp">> => Code}}, Req);
+                {ok, A} ->
+                    Req1 = Req#{eagent_a2a_net => A},
+                    reply(RpcId, with_receipt(Id, A, call(M, Id, Params, Req1)), Req1)
+            end;
+        #{<<"jsonrpc">> := <<"2.0">>, <<"method">> := M} = Call when is_binary(M) ->
+            reply(maps:get(<<"id">>, Call, null), {error, -32601, <<"Method not found on the agent network: SendMessage, GetTask">>}, Req);
+        {'EXIT', _} -> reply(null, {error, -32700, <<"Invalid JSON payload">>}, Req);
+        _ -> reply(null, {error, -32600, <<"Request payload validation error">>}, Req)
+    end.
+
+with_receipt(Id, #{caller := Caller, request_sha := RSha}, {ok, #{<<"task">> := #{<<"id">> := TaskId} = T} = Res}) ->
+    case final(maps:get(<<"state">>, maps:get(<<"status">>, T, #{}), undefined)) of
+        none -> {ok, Res};
+        State ->
+            case eagent_a2a_net:receipt(Id, Caller, TaskId, RSha, maps:get(<<"artifacts">>, T, []), State) of
+                {ok, R} -> {ok, Res#{<<"metadata">> => #{<<"fvllmp">> => #{<<"receipt">> => R}}}};
+                _ -> {ok, Res}
+            end
+    end;
+with_receipt(_, _, Other) -> Other.
+
+final(<<"TASK_STATE_COMPLETED">>) -> completed;
+final(<<"TASK_STATE_FAILED">>) -> failed;
+final(<<"TASK_STATE_CANCELED">>) -> canceled;
+final(<<"TASK_STATE_REJECTED">>) -> rejected;
+final(_) -> none.
 
 version(Req, Fun) ->
     case string:trim(cowboy_req:header(<<"a2a-version">>, Req, <<>>)) of
@@ -307,9 +363,11 @@ visible(Id, Req) when is_binary(Id), Id =/= <<>> ->
     end;
 visible(_, _) -> error.
 
+owner(#{eagent_a2a_net := #{caller := C}}) -> <<"net:", C/binary>>;
 owner(Req) ->
     case nova_auth:client(Req) of #{name := C} -> C; _ -> <<"operator">> end.
 
+requester(#{eagent_a2a_net := #{caller := C}}) -> C;
 requester(Req) ->
     case {nova_auth:person(Req), nova_auth:client(Req)} of
         {Pn, _} when is_binary(Pn) -> Pn;

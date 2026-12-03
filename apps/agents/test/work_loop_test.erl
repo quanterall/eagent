@@ -93,3 +93,25 @@ proof_honesty_no_check_test() ->
                  agent_instance:proof_honesty(#{message => <<"The pump runs.">>}, undefined, true)),
     #{message := M2} = agent_instance:proof_honesty(#{message => <<"I proved it.">>}, [false], true),
     ?assertMatch({match, _}, re:run(M2, "all 1 formal checks were refused")).
+
+%% The restated answer's schema keeps a field order: the required ones as
+%% listed, then the rest by name, at every level; encoded as JSON in that order.
+ordered_schema_test() ->
+    S = #{<<"type">> => <<"object">>, <<"required">> => [<<"card">>, <<"acceptance">>],
+          <<"properties">> => #{<<"acceptance">> => #{<<"type">> => <<"array">>,
+                                                      <<"items">> => #{<<"type">> => <<"object">>,
+                                                                       <<"required">> => [<<"call">>, <<"check">>, <<"expect">>],
+                                                                       <<"properties">> => #{<<"working">> => #{}, <<"expect">> => #{},
+                                                                                             <<"check">> => #{}, <<"call">> => #{}}}},
+                                <<"card">> => #{<<"type">> => <<"string">>},
+                                <<"note">> => #{<<"type">> => <<"string">>}}},
+    O = agent_instance:ordered_schema(S),
+    #{<<"properties">> := [{<<"card">>, _}, {<<"acceptance">>, #{<<"items">> := #{<<"properties">> := Items}}},
+                           {<<"note">>, _}]} = O,
+    ?assertEqual([<<"call">>, <<"check">>, <<"expect">>, <<"working">>], [K || {K, _} <- Items]),
+    J = jsx:encode(O),
+    {C, _} = binary:match(J, <<"\"call\"">>),
+    {W, _} = binary:match(J, <<"\"working\"">>),
+    ?assert(C < W),
+    %% still a schema: an answer is checked against it as before
+    ?assertEqual(#{}, agent_instance:ordered_schema(#{})).

@@ -102,7 +102,13 @@ execute_tool1(Name, Arguments0) ->
                 {false, N} when N =:= instance_history; N =:= <<"instance_history">>;
                                 N =:= notify_owner; N =:= <<"notify_owner">>;
                                 N =:= follow_up; N =:= <<"follow_up">>;
-                                N =:= remember; N =:= <<"remember">> ->
+                                N =:= remember; N =:= <<"remember">>;
+                                N =:= call_agent; N =:= <<"call_agent">>;
+                                N =:= market_offers; N =:= <<"market_offers">>;
+                                N =:= market_buy; N =:= <<"market_buy">>;
+                                N =:= market_sell; N =:= <<"market_sell">>;
+                                N =:= market_deals; N =:= <<"market_deals">>;
+                                N =:= market_decide; N =:= <<"market_decide">> ->
                     try eagent_owner_tools:tool(binary_to_existing_atom(to_text(N)), Arguments)
                     catch throw:{error, _} = E -> E
                     end;

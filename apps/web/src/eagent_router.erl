@@ -59,6 +59,16 @@ api() ->
      %% own keys, not eagent's tokens), and the owner's keys for it
      {"/averato-agent/v1/agents/:agent",        averato_handler,         agent},
      {"/averato-agent/v1/agents/:agent/messages", averato_handler,       messages},
+     {"/averato-agent/v1/agents/:agent/membership", averato_handler,     membership},
+     {"/averato-agent/v1/agents/:agent/membership/proof", averato_handler, membership_proof},
+     %% agent to agent between members of the agent network (D2): no eagent token
+     {"/averato-agent/v1/agents/:agent/a2a",     a2a_handler,             net},
+     {"/api/profiles/:id/membership",            averato_handler,         membership_admin},
+     {"/api/profiles/:id/membership/public",     averato_handler,         public_profile_admin},
+     {"/api/profiles/:id/membership/witness",    averato_handler,         witness_admin},
+     {"/api/profiles/:id/publication",           averato_handler,         publication_admin},
+     {"/api/profiles/:id/market",                averato_handler,         market_admin},
+     {"/api/profiles/:id/market/:what",          averato_handler,         market_admin},
      {"/api/profiles/:id/averato-keys",         averato_handler,         keys},
      {"/api/profiles/:id/averato-keys/:key",    averato_handler,         keys},
      {"/api/averato/pairings",                  averato_handler,         pairings},

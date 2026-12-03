@@ -41,6 +41,7 @@ message(#{type := <<"approval.requested">>, instance := I, data := D}, Links) ->
     What = case maps:get(kind, D, null) of
         <<"write">> -> <<"a change on the target">>;
         <<"api_url">> -> <<"a team asks to call a URL">>;
+        <<"proposal">> -> <<"a proposal from the agent">>;
         _ -> <<"a learned procedure going live">>
     end,
     {<<"[eagent] ", I/binary, " waits for you: ", What/binary>>,

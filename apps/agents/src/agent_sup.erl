@@ -43,6 +43,19 @@ init([]) ->
           type => worker, modules => [vector_knowledge_store]},
 
         %% knowledge triples, beside the documents (the paper's semantic memory)
+        %% the key process, only with the averato_pq backend (eagent_keyd)
+        %% and the revocation feeds this node holds (eagent_revocations)
+        [[#{id => eagent_keyd, start => {eagent_keyd, start_link, []},
+            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_keyd]},
+          #{id => eagent_revocations, start => {eagent_revocations, start_link, []},
+            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_revocations]},
+          %% agent to agent in the network: sessions, nonces, callers checked
+          #{id => eagent_a2a_net, start => {eagent_a2a_net, start_link, []},
+            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_a2a_net]},
+          %% what in a membership runs out: the owner told in time
+          #{id => eagent_upkeep, start => {eagent_upkeep, start_link, []},
+            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_upkeep]}]
+         || application:get_env(agents, pq_backend, eagent_pq_none) =:= eagent_pq_averato],
         #{id => eagent_averato, start => {eagent_averato, start_link, []},
           restart => permanent, shutdown => 5000, type => worker, modules => [eagent_averato]},
         #{id => eagent_triples, start => {eagent_triples, start_link, []},
@@ -162,4 +175,4 @@ init([]) ->
           type => worker, modules => [llm_selector]}
     ],
 
-    {ok, {SupFlags, ChildSpecs}}.
+    {ok, {SupFlags, lists:flatten(ChildSpecs)}}.

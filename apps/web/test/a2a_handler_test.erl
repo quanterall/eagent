@@ -19,7 +19,8 @@ a2a_test_() ->
         {"ListTasks by context, a page at a time", fun listing/0},
         {"CancelTask: a running task, not an ended one", fun cancel/0},
         {"the instance named by tenant on /a2a", fun tenant/0},
-        {"a team reaches only its own instances", fun team/0}]] end}.
+        {"a team reaches only its own instances", fun team/0},
+        {"the agent network: admitted, the caller's task, a signed receipt (D2)", fun net/0}]] end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()), "_build/test/a2a_" ++ integer_to_list(os:system_time(microsecond))),
@@ -41,7 +42,8 @@ setup() ->
         {ok, #{reply => <<"Pressure is 4.2 bar.">>, path => deep}} end),
     meck:new(nova_auth, [passthrough, no_link]),
     Routes = [{"/.well-known/agent-card.json", a2a_handler, []}, {"/a2a", a2a_handler, []},
-              {"/a2a/:id", a2a_handler, []}, {"/a2a/:id/.well-known/agent-card.json", a2a_handler, []}],
+              {"/a2a/:id", a2a_handler, []}, {"/a2a/:id/.well-known/agent-card.json", a2a_handler, []},
+              {"/averato-agent/v1/agents/:agent/a2a", a2a_handler, net}],
     {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
                                  #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])}}),
     Dir.
@@ -62,6 +64,44 @@ rpc(Path, Method, Params, Hdrs) ->
     Body = jsx:encode(#{jsonrpc => <<"2.0">>, id => 7, method => Method, params => Params}),
     {ok, {{_, 200, _}, _, B}} = httpc:request(post, {url(Path), Hdrs, "application/json", Body}, [], [{body_format, binary}]),
     jsx:decode(B, [return_maps]).
+
+%% The agent network's endpoint: eagent_a2a_net's admission (tested on its
+%% own, with real keys, in eagent_a2a_net_test) mocked here; what the handler
+%% does with it: refusals named, the task the caller's alone, the receipt.
+net() ->
+    meck:new(eagent_a2a_net, [no_link]),
+    meck:expect(eagent_a2a_net, admit, fun
+        (<<"pump-a">>, _, #{<<"metadata">> := #{<<"fvllmp">> := #{<<"who">> := C}}}) ->
+            {ok, #{caller => C, request_sha => <<"rsha">>, depth => 0, parent => <<"-">>, membership => #{}}};
+        (_, _, _) -> {error, <<"bundle_required">>} end),
+    meck:expect(eagent_a2a_net, receipt, fun(<<"pump-a">>, C, T, <<"rsha">>, Arts, completed) ->
+        {ok, #{<<"statement">> => <<"fvllmp-a2a-receipt|t|", C/binary, "|", T/binary>>, <<"artifacts">> => Arts}} end),
+    try
+        Path = "/averato-agent/v1/agents/pump-a/a2a",
+        %% refused: the reason in the error's data
+        #{<<"error">> := #{<<"code">> := -32003, <<"data">> := #{<<"fvllmp">> := <<"bundle_required">>}}} =
+            rpc(Path, <<"SendMessage">>, #{<<"message">> => msg(<<"x">>)}, []),
+        %% admitted, with no A2A-Version header and a 0.3-shaped part: answered, with a receipt
+        Meta = fun(C) -> #{<<"fvllmp">> => #{<<"who">> => C}} end,
+        P = #{<<"message">> => #{<<"messageId">> => <<"n1">>, <<"role">> => <<"user">>,
+                                 <<"parts">> => [#{<<"kind">> => <<"text">>, <<"text">> => <<"pressure?">>}]},
+              <<"metadata">> => Meta(<<"did:fvllmp:caller">>)},
+        #{<<"result">> := #{<<"task">> := #{<<"id">> := T, <<"status">> := #{<<"state">> := <<"TASK_STATE_COMPLETED">>},
+                                            <<"artifacts">> := Arts},
+                            <<"metadata">> := #{<<"fvllmp">> := #{<<"receipt">> := #{<<"artifacts">> := Arts}}}}} =
+            rpc(Path, <<"SendMessage">>, P, []),
+        [{_, <<"pressure?">>, #{requester := <<"did:fvllmp:caller">>}} | _] =
+            [X || {<<"pump-a">>, <<"pressure?">>, _} = X <- ets:tab2list(a2a_test_calls)],
+        %% the task is that caller's: another member can't read it
+        #{<<"result">> := #{<<"id">> := T}} =
+            rpc(Path, <<"GetTask">>, #{<<"id">> => T, <<"metadata">> => Meta(<<"did:fvllmp:caller">>)}, []),
+        #{<<"error">> := #{<<"code">> := -32001}} =
+            rpc(Path, <<"GetTask">>, #{<<"id">> => T, <<"metadata">> => Meta(<<"did:fvllmp:other">>)}, []),
+        %% only SendMessage and GetTask on the network
+        #{<<"error">> := #{<<"code">> := -32601}} = rpc(Path, <<"ListTasks">>, #{}, [])
+    after
+        meck:unload(eagent_a2a_net)
+    end.
 
 msg(Text) -> msg(Text, #{}).
 msg(Text, Extra) -> Extra#{<<"messageId">> => <<"m-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
