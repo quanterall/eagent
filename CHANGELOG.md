@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (2026-12-03)
+
+- **The sandbox:** Erlang and Elixir code runs no longer abort at random within their memory limit. The C library
+  reserved 64 MB of address space for each thread allocating at once; a run now uses one pool
+  (`MALLOC_ARENA_MAX=1`).
+
 ## 0.3.0 (2026-12-03)
 
 - **The Averato Messenger, version 2.2 and 2.3** (the companion `eagent-peer`):

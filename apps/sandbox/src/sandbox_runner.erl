@@ -142,6 +142,10 @@ exec(Drv, Init, Bin, Argv, Env) ->
 env(Dir) ->
     ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" ++ Dir, "TMPDIR=" ++ Dir,
      "LANG=C.UTF-8", "TERM=dumb",
+     %% one malloc arena: glibc gives each thread that allocates at once its
+     %% own, reserving 64 MB of address space each, so a BEAM run (the JIT's
+     %% threads) aborted at random within RLIMIT_AS (GitHub's runner, 0.3.0)
+     "MALLOC_ARENA_MAX=1",
      %% BEAM (erlang, elixir) within the rlimits: a small literal area
      %% instead of its 1 GB reservation, JIT code not dual-mapped through a
      %% memfd (growing it trips RLIMIT_FSIZE), few threads (RLIMIT_NPROC
