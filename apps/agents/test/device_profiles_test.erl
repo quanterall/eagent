@@ -94,6 +94,7 @@ store_test_() ->
         {"calculate: false drops the tool",      {timeout, 30, fun no_calculate/0}},
         {"overview shows readiness",             fun overview/0},
         {"dead agent is forgotten",              fun agent_death/0},
+        {"related owners follow changes",       fun related_follow_changes/0},
         {"delete stops agent, removes file",     fun delete/0}
      ] end}.
 
@@ -191,6 +192,27 @@ agent_death() ->
     wait(fun() -> device_profiles:agent_of(<<"pump-x200">>) =:= none end, 50),
     ?assertEqual(none, device_profiles:agent_of(<<"pump-x200">>)),
     ?assertMatch({error, _}, agent_registry:find_agent(<<"profile-pump-x200">>)).
+
+%% dependents come from an index kept by device_profiles: it must follow
+%% every change and delete, as the full scan it replaces did
+related_follow_changes() ->
+    Valve = maps:merge(?PUMP, #{<<"id">> => <<"valve-1">>, <<"name">> => <<"Valve 1">>}),
+    {ok, _} = device_profiles:put_profile(Valve),
+    Names = fun() -> binary:match(device_profiles:prompt(<<"valve-1">>), <<"pump-x200">>) =/= nomatch end,
+    ?assertNot(Names()),
+    {ok, _} = device_profiles:put_profile(maps:merge(?PUMP, #{<<"depends_on">> => [<<"valve-1">>]})),
+    ?assert(Names()),
+    ?assertNotEqual(nomatch, binary:match(device_profiles:prompt(<<"valve-1">>), <<"They depend on this one">>)),
+    ?assertNotEqual(nomatch, binary:match(device_profiles:prompt(<<"pump-x200">>), <<"valve-1">>)),
+    {ok, _} = device_profiles:put_profile(?PUMP),
+    ?assertNot(Names()),
+    {ok, _} = device_profiles:put_profile(maps:merge(?PUMP, #{<<"depends_on">> => [<<"valve-1">>]})),
+    ?assert(Names()),
+    ok = device_profiles:delete_profile(<<"valve-1">>),
+    ?assertEqual({error, not_found}, device_profiles:prompt(<<"valve-1">>)),
+    %% the pump's own prompt no longer names a valve that is gone
+    ?assertEqual(nomatch, binary:match(device_profiles:prompt(<<"pump-x200">>), <<"Valve 1">>)),
+    {ok, _} = device_profiles:put_profile(?PUMP).
 
 delete() ->
     {ok, #{pid := Pid}} = device_profiles:start_agent(<<"pump-x200">>),

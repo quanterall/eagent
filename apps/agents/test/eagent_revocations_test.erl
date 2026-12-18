@@ -13,7 +13,11 @@ mirror_bin() ->
     D = filename:join(code:lib_dir(agents), "../../../../native/averato_pq/target/release/averato_pq_mirror"),
     case filelib:is_regular(D) of true -> D; false -> "native/averato_pq/target/release/averato_pq_mirror" end.
 
-built() -> filelib:is_regular(priv("averato-pq-keyd")) andalso filelib:is_regular(priv("libaverato_pq_nif.so")).
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() -> filelib:is_regular(priv("averato-pq-keyd")) andalso filelib:is_regular(priv("libaverato_pq_nif.so")).
 
 revocations_test_() ->
     case built() of

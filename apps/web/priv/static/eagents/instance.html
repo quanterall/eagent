@@ -9,7 +9,7 @@
 </head>
 <body class="fvd">
 <div class="container">
-  <nav class="topnav"><a href="/eagents">Dashboard</a><a href="/eagents/instances.html">Instances</a><a href="/eagents/edit.html" class="operator-only">New instance</a></nav>
+  <nav class="topnav"><a href="/eagents">Dashboard</a><a href="/eagents/instances.html">Instances</a><a href="/eagents/commerce.html">Commerce</a><a href="/eagents/edit.html" class="operator-only">New instance</a></nav>
   <header>
     <h1 id="title">Instance</h1>
     <p class="subtitle" id="subtitle"></p>
@@ -40,6 +40,12 @@
     <form id="doc-search" class="inline-form"><input type="search" id="doc-q" placeholder="Search its documents, e.g. PT-101 or how to restart"><button type="submit">Search</button></form>
     <div id="doc-hits"></div>
     <form id="doc-upload" class="inline-form"><input type="file" id="doc-file" accept=".md,.txt,.markdown,text/plain,text/markdown"><button type="submit">Add document</button><span class="muted" id="doc-msg"></span></form>
+  </section>
+
+  <section class="card" id="commerce-card" hidden>
+    <div class="chart-head"><h2>Commerce <span class="dim">what it sells and buys; purchases wait for its owner</span></h2>
+      <a id="commerce-more" href="/eagents/commerce.html">all of it on the commerce page</a></div>
+    <div id="commerce"></div>
   </section>
 
   <section class="card" id="followups-card">

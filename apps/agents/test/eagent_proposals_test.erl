@@ -4,7 +4,11 @@
 %% Proposals and decisions bound to a hash (formats v0.1 §5), with the real key
 %% process. Skipped, saying so, where averato_pq is not built (native/build.sh).
 
-built() ->
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() ->
     P = code:priv_dir(agents),
     filelib:is_regular(filename:join(P, "averato-pq-keyd"))
         andalso filelib:is_regular(filename:join(P, "libaverato_pq_nif.so")).

@@ -23,6 +23,7 @@
 -export([predefined_executor/2, own_domain/2]).
 -endif.
 
+-define(MAX_LISTED, 50).
 -define(SERVER, ?MODULE).
 
 -include_lib("agents/include/agent_logging.hrl").
@@ -65,13 +66,14 @@ execute_tool(Name, Arguments0) ->
     end.
 
 %% Tools a public chat (anyone, not signed in) may use: they only read, and
-%% reach no person. device_api, ask_owner, notify_owner, follow_up, remember
-%% and MCP tools that write are left out.
+%% reach no person. device_api, ask_owner, notify_owner, follow_up, remember,
+%% doc_create, doc_edit and MCP tools that write are left out.
 -spec public_safe(atom() | binary()) -> boolean().
 public_safe(Name) ->
     N = to_text(Name),
     lists:member(N, [<<"device_metrics">>, <<"knowledge_base_retrieval">>, <<"calculate">>, <<"run_code">>,
-                     <<"formal_check">>, <<"translate_de_en">>, <<"instance_history">>])
+                     <<"formal_check">>, <<"translate_de_en">>, <<"instance_history">>,
+                     <<"doc_search">>, <<"doc_read">>])
         orelse (is_mcp_tool(Name) andalso catch tools_mcp:read_only(N) =:= true).
 
 execute_tool1(Name, Arguments0) ->
@@ -94,6 +96,10 @@ execute_tool1(Name, Arguments0) ->
                 {true, _} -> tools_mcp:call(Name, Arguments);
                 %% so does the NCM model (seconds per call): not in this server
                 {false, N} when N =:= translate_de_en; N =:= <<"translate_de_en">> -> ncm_translate(Arguments);
+                %% metrics are read in the caller too: in this server every agent's
+                %% reads waited on each other (and get_tools on them; at 10,000
+                %% devices they timed out, satellite-swarm-eagents 2026-12-06)
+                {false, N} when N =:= device_metrics; N =:= <<"device_metrics">> -> device_metrics_tool(Arguments);
                 %% another instance answers: may take a model call
                 {false, N} when N =:= ask_owner; N =:= <<"ask_owner">> -> eagent_owners:tool(Arguments);
                 %% so does a sandboxed run (seconds)
@@ -103,6 +109,10 @@ execute_tool1(Name, Arguments0) ->
                                 N =:= notify_owner; N =:= <<"notify_owner">>;
                                 N =:= follow_up; N =:= <<"follow_up">>;
                                 N =:= remember; N =:= <<"remember">>;
+                                N =:= doc_search; N =:= <<"doc_search">>;
+                                N =:= doc_read; N =:= <<"doc_read">>;
+                                N =:= doc_create; N =:= <<"doc_create">>;
+                                N =:= doc_edit; N =:= <<"doc_edit">>;
                                 N =:= call_agent; N =:= <<"call_agent">>;
                                 N =:= market_offers; N =:= <<"market_offers">>;
                                 N =:= market_buy; N =:= <<"market_buy">>;
@@ -112,6 +122,16 @@ execute_tool1(Name, Arguments0) ->
                     try eagent_owner_tools:tool(binary_to_existing_atom(to_text(N)), Arguments)
                     catch throw:{error, _} = E -> E
                     end;
+                %% selling and buying: a quote or a payment is an HTTP call
+                {false, N} when N =:= commerce_catalog; N =:= <<"commerce_catalog">>;
+                                N =:= commerce_sales; N =:= <<"commerce_sales">>;
+                                N =:= commerce_sell; N =:= <<"commerce_sell">>;
+                                N =:= commerce_quote; N =:= <<"commerce_quote">>;
+                                N =:= commerce_buy; N =:= <<"commerce_buy">>;
+                                N =:= commerce_purchases; N =:= <<"commerce_purchases">>;
+                                N =:= commerce_discover; N =:= <<"commerce_discover">>;
+                                N =:= commerce_add_seller; N =:= <<"commerce_add_seller">> ->
+                    eagent_commerce:tool(binary_to_existing_atom(to_text(N)), Arguments);
                 %% so does a proof check (Lean, seconds to minutes)
                 {false, N} when N =:= formal_check; N =:= <<"formal_check">> -> eagent_formal:tool(Arguments);
                 {false, _} -> gen_server:call(?SERVER, {execute_tool, Name, Arguments}, infinity)
@@ -221,7 +241,7 @@ code_change(_OldVsn, State, _Extra) -> {ok, State}.
 %% -- Built-in tools ----------------------------------------------------------------
 
 predefined_tools() ->
-    maps:merge(eagent_owner_tools:schemas(), builtin_tools()).
+    maps:merge(maps:merge(eagent_owner_tools:schemas(), eagent_commerce:schemas()), builtin_tools()).
 
 builtin_tools() ->
     #{
@@ -509,10 +529,14 @@ device_metrics_tool(Args) ->
     end.
 
 with_device(Device, Fun) ->
-    Known = [maps:get(device, D) || D <- device_metrics:list_devices()],
-    case is_binary(Device) andalso lists:member(Device, Known) of
+    case is_binary(Device) andalso device_metrics:known_device(Device) of
         true  -> Fun();
-        false -> {error, {unknown_device, Device, #{<<"available_devices">> => Known}}}
+        false ->
+            %% what exists, so the model can correct itself; a fleet's ids would
+            %% flood its prompt: at most ?MAX_LISTED, and how many there are
+            Known = [maps:get(device, D) || D <- device_metrics:list_devices()],
+            {error, {unknown_device, Device, #{<<"available_devices">> => lists:sublist(Known, ?MAX_LISTED),
+                                               <<"devices_total">> => length(Known)}}}
     end.
 
 %% The metric by its id, or by what it measures: "temperature" finds tt_101

@@ -8,7 +8,11 @@
 %% and quorum, reach their expected outcome. Skipped where averato_pq isn't
 %% built (native/build.sh).
 
-built() -> filelib:is_regular(filename:join(code:priv_dir(agents), "libaverato_pq_nif.so")).
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() -> filelib:is_regular(filename:join(code:priv_dir(agents), "libaverato_pq_nif.so")).
 
 freshness_test_() ->
     case built() of

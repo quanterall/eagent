@@ -17,6 +17,7 @@ import os
 import select
 import readline  # noqa: F401  (line editing and history for input())
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -243,6 +244,11 @@ HELP = """Type a question to ask the current instance. Commands:
                    /averato [new [person] [quiet] | pair <code> [person] | revoke <key>]  (chat with it from your phone)
  questions         /new (a new conversation)  /jobs  /job <id>  /rounds <n|off>  /schema <file.json|off>
  documentation     /docs <query>  /ingest <file>
+ documents         /doc list [tag] | search <words> | show <doc> [-s <heading>] [-v <n>] | new <title> [file]
+                   /doc upload <file> [doc] | edit <doc> | section <doc> <heading> [file]
+                   /doc replace <doc> <find> <with> [--all] | append <doc> <text> [-s <heading>]
+                   /doc tag <doc> <tags> | versions <doc> | restore <doc> <n> | delete <doc>   (edits: -m <note>)
+ commerce         /commerce [overview | catalog | sales [n] | purchases [n]]   (purchases wait: /approvals, /approve)
  operations        /alerts  /ack <alert>  /approvals  /approve <id> [note]  /reject <id> [note]
                    /templates  /create <template> <id> [name=value ...]  /stats [1h|24h|7d|30d]  /whoami  /status
                    /cluster  /top (every node's load, live)
@@ -257,6 +263,7 @@ class Session:
         self.last = None            # {"question", "status"} of the last answer
         self.rounds = None
         self.schema = None
+        self.oneshot = False        # run once from the shell: a command's failure is the exit status
 
     # --- asking ---
     def ask(self, text, conv=None, show=True):
@@ -551,6 +558,20 @@ class Session:
         x = self.api.call("POST", "/knowledge/ingest", body, timeout=600)
         print("ingested into %s: %s" % (body["domain"], clip({k: v for k, v in x.items() if k != "ids"}, 200)))
 
+    def cmd_doc(self, a):
+        # the documents (create, search, read, edit) are eagent-doc's, in Erlang, beside this file
+        exe = os.path.join(os.path.dirname(os.path.realpath(__file__)), "eagent-doc")
+        r = subprocess.call([exe] + (["-i", self.cur] if self.cur else []) + a, env=dict(os.environ, EAGENT_URL=self.api.url))
+        if r and self.oneshot:
+            sys.exit(r)
+
+    def cmd_commerce(self, a):
+        # what the instance sells and buys: eagent-commerce, in Erlang, beside this file
+        exe = os.path.join(os.path.dirname(os.path.realpath(__file__)), "eagent-commerce")
+        r = subprocess.call([exe] + (["-i", self.cur] if self.cur else []) + a, env=dict(os.environ, EAGENT_URL=self.api.url))
+        if r and self.oneshot:
+            sys.exit(r)
+
     # operations
     def cmd_alerts(self, a):
         table([(x["id"], x.get("instance"), x.get("metric") or x.get("key"),
@@ -742,6 +763,7 @@ def main():
     if a[0] == "status":
         print(status_line(api, long="--long" in a)); return
     s = Session(api, inst)
+    s.oneshot = True
     if a[0] == "ask":
         if len(a) < 3:
             raise SystemExit('usage: eagent ask <id> "question"')

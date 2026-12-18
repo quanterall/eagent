@@ -30,15 +30,33 @@
 %%
 %% Alerts are kept in ETS and snapshotted to AGENTS_STATS_DIR
 %% (eagent_alerts.ets), resolved ones for 30 days.
+%%
+%% The schedule: the monitor keeps each instance's next check time itself
+%% (an ordered set of {NextAt, Id}), seeded once from device_profiles when it
+%% starts and told by device_profiles when an instance is added, changed or
+%% deleted (changed/1, deleted/1). A tick every second starts the checks that
+%% are due, at most monitor_max_starts_per_tick per tick and
+%% monitor_max_running at once (agents app env). An instance's first check
+%% falls at its own point in the first minute (monitor_spread_ms; a hash of
+%% its id), and each
+%% next one every_minutes after the last, so the checks of many instances
+%% spread evenly over time instead of all starting on the same tick. Nothing
+%% in a tick or a check's result scans all instances or all alerts.
 -module(eagent_monitor).
 -behaviour(gen_server).
 
 -export([start_link/0, check_now/1, alerts/1, ack/2, status/1, settings/1, forget/1, raise/3, clear/2]).
+-export([changed/1, deleted/1]).            %% from device_profiles
 -export([metric_state/2, transitions/3]).   %% pure, for tests
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
+-define(OPEN, eagent_alerts_open).
+-define(SAVE_DELAY_MS, 1000).
 -define(TAB, eagent_alerts).                %% {AlertId, Alert}
--define(TICK_MS, 30_000).
+-define(TICK_MS, 1_000).
+-define(SPREAD_MS, 60_000).                 %% first checks spread over this
+-define(MAX_STARTS_PER_TICK, 5_000).
+-define(MAX_RUNNING, 20_000).
 -define(SNAPSHOT_MS, 60_000).
 -define(KEEP_RESOLVED_MS, 30 * 86_400_000).
 -define(REQUESTER, <<"monitor">>).
@@ -60,7 +78,18 @@ check_now(Id) ->
 
 %% Opts: status => open | all (default open), instance => Id | {prefix, P}.
 -spec alerts(map()) -> [map()].
-alerts(Opts) ->
+alerts(#{instance := Inst} = Opts) when is_binary(Inst) ->
+    %% one instance's open alerts: from the index, not a scan of every alert
+    case maps:get(status, Opts, open) of
+        open ->
+            lists:sort(fun(A, B) -> maps:get(opened_at, A) >= maps:get(opened_at, B) end,
+                       [A || {_, AId} <- catch_list(fun() -> ets:lookup(?OPEN, Inst) end),
+                             {_, #{status := St} = A} <- ets:lookup(?TAB, AId), St =/= <<"resolved">>]);
+        _ -> alerts_scan(Opts)
+    end;
+alerts(Opts) -> alerts_scan(Opts).
+
+alerts_scan(Opts) ->
     Status = maps:get(status, Opts, open),
     Inst = maps:get(instance, Opts, all),
     All = [A || {_, A} <- ets:tab2list(?TAB),
@@ -77,6 +106,20 @@ ack(AlertId, By) ->
 -spec forget(binary()) -> ok.
 forget(Inst) ->
     gen_server:call(?MODULE, {forget, Inst}).
+
+%% An instance was added or its profile changed: it is (re)scheduled.
+-spec changed(binary()) -> ok.
+changed(Id) -> cast_if_running({changed, Id}).
+
+%% An instance was deleted: it leaves the schedule.
+-spec deleted(binary()) -> ok.
+deleted(Id) -> cast_if_running({deleted, Id}).
+
+cast_if_running(Msg) ->
+    case whereis(?MODULE) of
+        undefined -> ok;
+        _ -> gen_server:cast(?MODULE, Msg)
+    end.
 
 %% Last results per instance: #{Id => #{checked_at, next_at, results}}.
 -spec status(binary() | all) -> map().
@@ -132,15 +175,22 @@ init([]) ->
     Dir = ets_snapshot:usable_dir(eagent_stats:dir()),
     _ = ets_snapshot:restore(?TAB, Dir, fun() ->
             ets:new(?TAB, [named_table, set, protected, {read_concurrency, true}]) end),
+    %% open (not resolved) alerts by instance: a check's result and a health
+    %% question look at one instance's open alerts, never scan every alert
+    %% (resolved ones are kept 30 days; at 20,000 instances each of ~22,000 check
+    %% results a minute scanned them all, satellite-swarm-eagents 2026-12-06)
+    ets:new(?OPEN, [named_table, bag, protected, {read_concurrency, true}]),
+    ets:insert(?OPEN, [{I, Id} || {Id, #{instance := I, status := St}} <- ets:tab2list(?TAB), St =/= <<"resolved">>]),
     ets:new(?TEACH, [named_table, set, public]),
+    self() ! load,
     erlang:send_after(?TICK_MS, self(), tick),
     erlang:send_after(?SNAPSHOT_MS, self(), snapshot),
-    {ok, #{dir => Dir, status => #{}, running => #{}, last_analysis => #{}}}.
+    {ok, #{dir => Dir, status => #{}, running => #{}, pids => #{}, last_analysis => #{},
+           sched => gb_sets:empty(), next => #{}, save_timer => undefined}}.
 
 handle_call({results, Id, Results, Settings}, _From, #{status := St} = S) ->
     Now = now_ms(),
-    Open = [A || {_, A} <- ets:tab2list(?TAB), maps:get(status, A) =/= <<"resolved">>],
-    {ToOpen, ToResolve} = transitions(Id, Results, Open),
+    {ToOpen, ToResolve} = transitions(Id, Results, open_of(Id)),
     New = [open_alert(Id, R, Now) || R <- ToOpen],
     [resolve(AId, Now) || AId <- ToResolve],
     %% which new alerts get a model analysis (metric alerts, cooldown passed)
@@ -154,11 +204,12 @@ handle_call({results, Id, Results, Settings}, _From, #{status := St} = S) ->
                       end, {[], maps:get(last_analysis, S)}, New),
     Status = #{checked_at => Now, next_at => Now + maps:get(every_ms, Settings), results => Results},
     %% opened or resolved alerts are saved now, not at the next snapshot
-    _ = case New =/= [] orelse ToResolve =/= [] of
-        true -> save(maps:get(dir, S));
-        false -> ok
+    S0 = case New =/= [] orelse ToResolve =/= [] of
+        true -> save_soon(S);
+        false -> S
     end,
-    {reply, {ok, New, Analyze}, S#{status := St#{Id => Status}, last_analysis := LA}};
+    S1 = schedule(Id, maps:get(next_at, Status), S0),
+    {reply, {ok, New, Analyze}, S1#{status := St#{Id => Status}, last_analysis := LA}};
 handle_call({ack, AlertId, By}, _From, S) ->
     case ets:lookup(?TAB, AlertId) of
         [{_, A}] ->
@@ -174,28 +225,22 @@ handle_call({forget, Inst}, _From, #{status := St} = S) ->
     Now = now_ms(),
     [resolve(AId, Now) || {AId, #{instance := I, status := Status}} <- ets:tab2list(?TAB),
                           I =:= Inst, Status =/= <<"resolved">>],
-    save(maps:get(dir, S)),
-    {reply, ok, S#{status := maps:remove(Inst, St)}};
+    {reply, ok, unschedule(Inst, (save_soon(S))#{status := maps:remove(Inst, St)})};
 handle_call({status, all}, _From, #{status := St} = S) ->
     {reply, St, S};
 handle_call({status, Id}, _From, #{status := St} = S) ->
     {reply, maps:with([Id], St), S};
 handle_call({raise, Inst, Key, Fields}, _From, S) ->
-    Open = [A || {_, #{instance := I, key := K, status := St} = A} <- ets:tab2list(?TAB),
-                 I =:= Inst, K =:= Key, St =/= <<"resolved">>],
-    case Open of
+    case [A || #{key := K} = A <- open_of(Inst), K =:= Key] of
         [A | _] -> {reply, {ok, A}, S};
         [] ->
             A = open_alert(Inst, Fields#{key => Key}, now_ms()),
-            save(maps:get(dir, S)),
-            {reply, {ok, A}, S}
+            {reply, {ok, A}, save_soon(S)}
     end;
 handle_call({clear, Inst, Key}, _From, S) ->
-    Ids = [Id || {Id, #{instance := I, key := K, status := St}} <- ets:tab2list(?TAB),
-                 I =:= Inst, K =:= Key, St =/= <<"resolved">>],
+    Ids = [Id || #{id := Id, key := K} <- open_of(Inst), K =:= Key],
     [resolve(Id, now_ms()) || Id <- Ids],
-    Ids =/= [] andalso save(maps:get(dir, S)),
-    {reply, ok, S};
+    {reply, ok, case Ids of [] -> S; _ -> save_soon(S) end};
 handle_call(_Req, _From, S) ->
     {reply, {error, unknown_request}, S}.
 
@@ -214,26 +259,46 @@ handle_cast({analysis, AlertId, Fields}, S) ->
         [] -> ok
     end,
     {noreply, S};
+handle_cast({changed, Id}, #{next := Next, running := R} = S) ->
+    case maps:is_key(Id, Next) orelse maps:is_key(Id, R) of
+        true  -> {noreply, S};
+        false -> {noreply, schedule(Id, now_ms() + phase(Id), S)}
+    end;
+handle_cast({deleted, Id}, S) ->
+    {noreply, unschedule(Id, S)};
 handle_cast(_Msg, S) ->
     {noreply, S}.
 
-handle_info(tick, #{running := R, status := St} = S) ->
+handle_info(load, S) ->
+    %% the instances that exist when the monitor starts; later ones arrive by changed/1
+    case whereis(device_profiles) of
+        undefined ->
+            erlang:send_after(1_000, self(), load),
+            {noreply, S};
+        _ ->
+            Now = now_ms(),
+            Ids = [Id || #{<<"id">> := Id} <- catch_list(fun device_profiles:list_profiles/0)],
+            {noreply, lists:foldl(fun(Id, Acc) -> schedule(Id, Now + phase(Id), Acc) end, S, Ids)}
+    end;
+handle_info(tick, #{running := R} = S) ->
     Now = now_ms(),
-    Due = [P || P <- profiles(), #{<<"id">> := Id} <- [P],
-                not maps:is_key(Id, R),
-                maps:get(enabled, settings(P)),
-                Now >= maps:get(next_at, maps:get(Id, St, #{}), 0)],
-    Started = maps:from_list([{Id, spawn_link(fun() -> cycle(P) end)} || #{<<"id">> := Id} = P <- Due]),
+    Room = max(0, min(limit(monitor_max_starts_per_tick, ?MAX_STARTS_PER_TICK),
+                      limit(monitor_max_running, ?MAX_RUNNING) - map_size(R))),
+    {Due, S1} = take_due(Now, Room, S, []),
+    S2 = lists:foldl(fun start_check/2, S1, Due),
     erlang:send_after(?TICK_MS, self(), tick),
-    {noreply, S#{running := maps:merge(R, Started)}};
-handle_info({'EXIT', Pid, Reason}, #{running := R} = S) ->
-    case [Id || {Id, P} <- maps:to_list(R), P =:= Pid] of
-        [Id] ->
+    {noreply, S2};
+handle_info({'EXIT', Pid, Reason}, #{running := R, pids := Pids} = S) ->
+    case maps:take(Pid, Pids) of
+        {Id, Pids1} ->
             Reason =:= normal orelse logger:warning("[eagent_monitor] check of ~s failed: ~p", [Id, Reason]),
-            {noreply, S#{running := maps:remove(Id, R)}};
-        [] ->
+            {noreply, S#{running := maps:remove(Id, R), pids := Pids1}};
+        error ->
             {noreply, S}
     end;
+handle_info(save_now, #{dir := Dir} = S) ->
+    save(Dir),
+    {noreply, S#{save_timer := undefined}};
 handle_info(snapshot, #{dir := Dir} = S) ->
     Cut = now_ms() - ?KEEP_RESOLVED_MS,
     [ets:delete(?TAB, Id) || {Id, #{status := <<"resolved">>, resolved_at := T}} <- ets:tab2list(?TAB), T < Cut],
@@ -245,6 +310,79 @@ handle_info(_Info, S) ->
 
 terminate(_Reason, #{dir := Dir}) -> save(Dir).
 code_change(_OldVsn, S, _Extra) -> {ok, S}.
+
+%% -- The schedule ----------------------------------------------------------------
+
+%% An instance's own point within ?SPREAD_MS, the same on every start.
+phase(Id) -> erlang:phash2(Id, limit(monitor_spread_ms, ?SPREAD_MS)).
+
+schedule(Id, At, #{sched := Sch, next := Next} = S) ->
+    Sch1 = case maps:find(Id, Next) of
+        {ok, Old} -> gb_sets:delete_any({Old, Id}, Sch);
+        error -> Sch
+    end,
+    S#{sched := gb_sets:add({At, Id}, Sch1), next := Next#{Id => At}}.
+
+unschedule(Id, #{sched := Sch, next := Next} = S) ->
+    case maps:take(Id, Next) of
+        {At, Next1} -> S#{sched := gb_sets:delete_any({At, Id}, Sch), next := Next1};
+        error -> S
+    end.
+
+%% Up to N instances whose check is due, taken off the schedule (a check
+%% puts its instance back with its next time, see the results call).
+take_due(_Now, 0, S, Acc) -> {lists:reverse(Acc), S};
+take_due(Now, N, #{sched := Sch, next := Next} = S, Acc) ->
+    case gb_sets:is_empty(Sch) of
+        true -> {lists:reverse(Acc), S};
+        false ->
+            case gb_sets:smallest(Sch) of
+                {At, Id} when At =< Now ->
+                    take_due(Now, N - 1, S#{sched := gb_sets:delete({At, Id}, Sch),
+                                            next := maps:remove(Id, Next)}, [Id | Acc]);
+                _ ->
+                    {lists:reverse(Acc), S}
+            end
+    end.
+
+start_check(Id, #{running := R, pids := Pids} = S) ->
+    case maps:is_key(Id, R) of
+        true -> schedule(Id, now_ms() + ?TICK_MS, S);      %% still checking: try again shortly
+        false ->
+            Pid = spawn_link(fun() -> scheduled_cycle(Id) end),
+            S#{running := R#{Id => Pid}, pids := Pids#{Pid => Id}}
+    end.
+
+%% A due instance: its profile is read now, in the check's own process. An
+%% instance not monitored (or gone) is not rescheduled; changed/1 brings it back.
+scheduled_cycle(Id) ->
+    case catch device_profiles:get_profile(Id) of
+        {ok, P} ->
+            case maps:get(enabled, settings(P)) of
+                true -> _ = cycle(P), ok;
+                false -> ok
+            end;
+        _ -> ok
+    end.
+
+%% An instance's alerts that are not resolved, without walking the others.
+open_of(Inst) ->
+    [A || {_, AId} <- ets:lookup(?OPEN, Inst), {_, #{status := St} = A} <- ets:lookup(?TAB, AId),
+          St =/= <<"resolved">>].
+
+%% Opened or resolved alerts reach the disk within ?SAVE_DELAY_MS, once for a
+%% burst (they were saved at each one, in this process: at 20,000 instances 200
+%% alerts opening at once meant 200 saves of the whole table while every check
+%% result waited).
+save_soon(#{save_timer := undefined} = S) ->
+    S#{save_timer := erlang:send_after(?SAVE_DELAY_MS, self(), save_now)};
+save_soon(S) -> S.
+
+limit(Key, Default) ->
+    case application:get_env(agents, Key) of
+        {ok, V} when is_integer(V), V > 0 -> V;
+        _ -> Default
+    end.
 
 %% -- The cycle (runs outside the server) --------------------------------------
 
@@ -367,6 +505,7 @@ open_alert(Inst, R, Now) ->
         id => Id, instance => Inst, status => <<"open">>, opened_at => Now,
         analysis_status => case maps:is_key(analysis, R) of true -> <<"done">>; false -> null end},
     ets:insert(?TAB, {Id, A}),
+    ets:insert(?OPEN, {Inst, Id}),
     logger:notice("[eagent_monitor] alert ~s opened for ~s: ~s", [Id, Inst, maps:get(key, A)]),
     publish(Inst, A#{event => opened}),
     A.
@@ -376,6 +515,7 @@ resolve(AId, Now) ->
         [{_, #{instance := Inst} = A}] ->
             A1 = A#{status => <<"resolved">>, resolved_at => Now},
             ets:insert(?TAB, {AId, A1}),
+            ets:delete_object(?OPEN, {Inst, AId}),
             logger:notice("[eagent_monitor] alert ~s resolved for ~s", [AId, Inst]),
             publish(Inst, A1#{event => resolved});
         [] -> ok
@@ -389,10 +529,6 @@ publish(Inst, #{event := Ev} = Alert) ->
         _ -> catch mqtt_client:publish(<<"eagent/alerts/", Inst/binary>>, jsx:encode(Alert), 1)
     end,
     ok.
-
-profiles() ->
-    [P || #{<<"id">> := Id} <- catch_list(fun device_profiles:list_profiles/0),
-          {ok, P} <- [catch device_profiles:get_profile(Id)]].
 
 save(undefined) -> ok;
 save(Dir) ->

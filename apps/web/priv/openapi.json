@@ -4684,6 +4684,879 @@
     }
    }
   },
+  "/api/v1/instances/{id}/commerce": {
+   "parameters": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "What the instance sells (catalog, stock, sales) and buys (purchases)",
+    "tags": [
+     "instances"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/instances/{id}/commerce/{kind}/{item}": {
+   "parameters": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "kind",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string",
+      "enum": [
+       "orders",
+       "purchases",
+       "products",
+       "refunds"
+      ]
+     }
+    },
+    {
+     "name": "item",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "post": {
+    "summary": "A person's decision: orders and purchases whose payment outcome was unknown ({outcome: paid | not_paid, note?}); products (a change: {price?, stock?, name?}); refunds (money back for a sale, the way it was paid: {reason, amount?, restock?, transaction?})",
+    "tags": [
+     "instances"
+    ],
+    "x-eagent-scope": "client",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "outcome": {
+          "type": "string",
+          "enum": [
+           "paid",
+           "not_paid"
+          ]
+         },
+         "note": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         },
+         "amount": {
+          "type": "integer",
+          "description": "refunds: minor units; default what is left"
+         },
+         "restock": {
+          "type": "integer",
+          "description": "refunds: units back in stock"
+         },
+         "transaction": {
+          "type": "string",
+          "description": "refunds: paid back outside eagent, its transaction"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/commerce": {
+   "get": {
+    "summary": "Every instance that sells or buys, with its overview and a summary (the dashboard's commerce page)",
+    "tags": [
+     "instances"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/commerce/{what}": {
+   "parameters": [
+    {
+     "name": "what",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string",
+      "enum": [
+       "sales.csv",
+       "purchases.csv"
+      ]
+     }
+    }
+   ],
+   "get": {
+    "summary": "Sales or purchases as CSV, for accounting (a client token: its own instances only)",
+    "tags": [
+     "instances"
+    ],
+    "x-eagent-scope": "client",
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "required": false,
+      "description": "first day, YYYY-MM-DD (UTC)",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "required": false,
+      "description": "last day, YYYY-MM-DD (UTC), inclusive",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "instance",
+      "in": "query",
+      "required": false,
+      "description": "one instance only",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "text/csv": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "A domain's documents (kept whole, with versions); with q, the best ones for it, by words and meaning",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "description": "search for this",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "k",
+      "in": "query",
+      "description": "at most this many results (default 5)",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tag",
+      "in": "query",
+      "description": "only documents with this tag",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "title",
+      "in": "query",
+      "description": "titles containing this",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "post": {
+    "summary": "A new document: JSON {title, text, id?, format?, tags?, metadata?}, or a file as the body (Markdown, text, .docx, .pdf) with ?name=",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "query",
+      "description": "the uploaded file's name",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "description": "the document's id",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "title",
+      "in": "query",
+      "description": "its title",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tags",
+      "in": "query",
+      "description": "tags, comma separated",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         },
+         "format": {
+          "type": "string",
+          "enum": [
+           "markdown",
+           "text"
+          ]
+         },
+         "tags": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "metadata": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
+     },
+     "413": {
+      "$ref": "#/components/responses/Error"
+     },
+     "422": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs/{doc}": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "doc",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "A document: its text, sections and details",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "parameters": [
+     {
+      "name": "version",
+      "in": "query",
+      "description": "an earlier version",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "section",
+      "in": "query",
+      "description": "only the section under this heading",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "raw",
+      "in": "query",
+      "description": "true: the text alone, as text/markdown or text/plain",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "put": {
+    "summary": "The whole text replaced: JSON {text, base_version?, note?}, or a file as the body",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "op": {
+          "type": "string",
+          "enum": [
+           "section",
+           "find_replace",
+           "append",
+           "replace"
+          ]
+         },
+         "section": {
+          "type": "string"
+         },
+         "find": {
+          "type": "string"
+         },
+         "replace": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         },
+         "all": {
+          "type": "boolean"
+         },
+         "base_version": {
+          "type": "integer"
+         },
+         "note": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "tags": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "metadata": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "patch": {
+    "summary": "An edit: op section, find_replace, append or replace; or title, tags, metadata. A stale base_version is 409",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "op": {
+          "type": "string",
+          "enum": [
+           "section",
+           "find_replace",
+           "append",
+           "replace"
+          ]
+         },
+         "section": {
+          "type": "string"
+         },
+         "find": {
+          "type": "string"
+         },
+         "replace": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         },
+         "all": {
+          "type": "boolean"
+         },
+         "base_version": {
+          "type": "integer"
+         },
+         "note": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "tags": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "metadata": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "delete": {
+    "summary": "Delete a document, its versions and its chunks",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs/{doc}/versions": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "doc",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "A document's versions, newest first",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs/{doc}/versions/{version}": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "doc",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "version",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "summary": "One version's text",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs/{doc}/restore": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "doc",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "post": {
+    "summary": "An earlier version saved again as the newest: {version}",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "version": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/api/v1/knowledge/{domain}/docs/{doc}/reindex": {
+   "parameters": [
+    {
+     "name": "domain",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "doc",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "post": {
+    "summary": "The document's chunks in the knowledge store made again",
+    "tags": [
+     "knowledge"
+    ],
+    "x-eagent-scope": "client",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/api/v1/instances/{id}/averato-keys": {
    "parameters": [
     {

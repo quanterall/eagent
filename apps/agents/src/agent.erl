@@ -20,7 +20,7 @@ start(_StartType, _StartArgs) ->
 stop(_State) -> ok.
 
 %% EAGENT_PQ=averato: hybrid signatures and the agent network (the key
-%% process, revocation feeds, membership), with averato_pq (native/build.sh).
+%% process, revocation feeds, membership), with averato_pq where it is installed (not part of eagent).
 pq_settings() ->
     case os:getenv("EAGENT_PQ") of
         "averato" -> application:set_env(agents, pq_backend, eagent_pq_averato);

@@ -104,7 +104,9 @@ execute(Req, Env) ->
 %% work there).
 public_prefix(Path) ->
     lists:any(fun(P) -> binary:longest_common_prefix([Path, P]) =:= byte_size(P) end,
-              [<<"/api/public/">>, <<"/public/">>, <<"/login">>, <<"/averato-agent/">>]).
+              [<<"/api/public/">>, <<"/public/">>, <<"/login">>, <<"/averato-agent/">>,
+               %% buyers pay what instances sell (commerce_handler checks the payment)
+               <<"/commerce/">>]).
 
 %% Is Token one eagent accepts (the operator's, a person's or a team's)?
 %% For the sign-in page (auth_handler: POST /auth/token).
@@ -273,7 +275,10 @@ client_allowed(M, Path, Prefix) ->
         [<<"api">>, <<"knowledge">>, <<"vector">>, Dom | _] -> Mine(Dom);
         [<<"api">>, <<"eagents">>, What] when What =:= <<"stats">>; What =:= <<"alerts">>;
                                               What =:= <<"approvals">>; What =:= <<"runs">>;
-                                              What =:= <<"map">>; What =:= <<"monitor">> -> M =:= <<"GET">>;
+                                              What =:= <<"map">>; What =:= <<"monitor">>;
+                                              What =:= <<"commerce">> -> M =:= <<"GET">>;
+        %% its own instances only (commerce_admin_handler keeps to its prefix)
+        [<<"api">>, <<"eagents">>, <<"commerce">>, _Csv] -> M =:= <<"GET">>;
         _ -> false
     end.
 

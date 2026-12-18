@@ -1,0 +1,14 @@
+{application, commerce, [
+    {description, "Agents buying and selling: x402, MPP, AP2, ACP and UCP, in Erlang; keys stay outside"},
+    {vsn, "0.1.0"},
+    {registered, [commerce_sup, commerce_sessions, commerce_ledger]},
+    {applications, [kernel, stdlib, crypto, public_key, inets]},
+    {licenses, ["Apache-2.0"]},
+    {mod, {commerce_app, []}},
+    {env, [
+        %% test networks only, until the owner chooses otherwise (commerce_rails)
+        {networks, [<<"eip155:84532">>]},
+        %% the settlement backend for sellers: {http, FacilitatorUrl} | {module, Mod} | local
+        {backend, local}
+    ]}
+]}.

@@ -15,6 +15,12 @@
 %%              chat or a call proposes; the engineer approves from the
 %%              messenger). Nothing runs: the decision is recorded, and the
 %%              agent follows it through.
+%%   document   an instance's edit of a document in its domain (eagent_docs,
+%%              the doc_edit tool). Approved, it is made then, unless the
+%%              document changed since (then failed: nothing overwritten).
+%%   commerce   an instance's purchase, a change to what it sells, or a new seller
+%%              (eagent_commerce); approved, it is made then: a purchase
+%%              never paying more than the amount approved.
 %%   api_url    a client team asks for an API base URL outside what it may
 %%              call (eagent_client_urls:propose/3); decided by the operator.
 %%              Approved: the client may call URLs under it, and the
@@ -99,6 +105,24 @@ decide(Id, Decision, By, Note) ->
             New = case Decision of approve -> <<"committed">>; reject -> <<"retired">> end,
             _ = fast_path:set_status(ProcId, New),
             finish(A, #{status => case Decision of approve -> <<"approved">>; reject -> <<"rejected">> end});
+        {ok, #{kind := <<"document">>, action := Action} = A} when Decision =:= approve ->
+            {Status, Out} = case catch eagent_docs:apply_approved(Action) of
+                {ok, #{<<"version">> := V}} -> {<<"executed">>, #{<<"version">> => V}};
+                {error, {conflict, V}} ->
+                    {<<"failed">>, iolist_to_binary(io_lib:format("the document changed since (now version ~b): "
+                                                                  "not applied", [V]))};
+                Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
+            end,
+            finish(A, #{status => Status, result => Out});
+        {ok, #{kind := <<"commerce">>, action := Action} = A} when Decision =:= reject ->
+            _ = catch eagent_commerce:rejected(Action),
+            finish(A, #{status => <<"rejected">>});
+        {ok, #{kind := <<"commerce">>, action := Action} = A} when Decision =:= approve ->
+            {Status, Out} = case catch eagent_commerce:execute(Action) of
+                {ok, R} -> {<<"executed">>, R};
+                Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
+            end,
+            finish(A, #{status => Status, result => Out});
         {ok, #{kind := <<"proposal">>} = A} ->
             finish(A, #{status => case Decision of approve -> <<"approved">>; reject -> <<"rejected">> end});
         {ok, #{kind := <<"api_url">>, client := Client, url := Url, instance := Inst} = A} when Decision =:= approve ->

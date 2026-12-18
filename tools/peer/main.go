@@ -243,12 +243,23 @@ func (c *companion) join() {
 	}
 }
 
+// A connection to the meeting point that stops reading or answering must not hang the companion: every
+// write has a deadline, and a read with nothing for readWait (pings go every 25 s, each answered with
+// "pong") ends the connection, which is then made again and joined with every pairing. Without them a
+// half-dead connection blocked a write while holding wsMu, and with it join and the pairings refresh, so
+// pairings added later were never joined (17 December 2026, until the companion was restarted).
+const (
+	writeWait = 10 * time.Second
+	readWait  = 90 * time.Second
+)
+
 func (c *companion) send(frame any) error {
 	c.wsMu.Lock()
 	defer c.wsMu.Unlock()
 	if c.ws == nil {
 		return fmt.Errorf("not connected")
 	}
+	_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 	return c.ws.WriteJSON(frame)
 }
 
@@ -279,6 +290,7 @@ func (c *companion) connect() error {
 				return
 			case <-t.C:
 				c.wsMu.Lock()
+				_ = ws.SetWriteDeadline(time.Now().Add(writeWait))
 				_ = ws.WriteMessage(websocket.TextMessage, []byte("ping"))
 				c.wsMu.Unlock()
 				c.join()
@@ -286,6 +298,7 @@ func (c *companion) connect() error {
 		}
 	}()
 	for {
+		_ = ws.SetReadDeadline(time.Now().Add(readWait))
 		_, data, err := ws.ReadMessage()
 		if err != nil {
 			return err

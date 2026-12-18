@@ -16,7 +16,12 @@ only_eagent_tools() ->
                              calculate, run_code, instance_history, notify_owner, follow_up, remember,
                              %% the agent network: call_agent through outbound_policy (local-only applies);
                              %% the market tools reach nothing themselves (frames go to the paired phone)
-                             call_agent, market_offers, market_buy, market_sell, market_deals, market_decide]),
+                             call_agent, market_offers, market_buy, market_sell, market_deals, market_decide,
+                             %% its documents: files and the local knowledge store
+                             doc_search, doc_read, doc_create, doc_edit,
+                             %% selling and buying: the instance's own shop and listed sellers (eagent_commerce)
+                             commerce_catalog, commerce_sales, commerce_sell, commerce_quote, commerce_buy,
+                             commerce_purchases, commerce_discover, commerce_add_seller]),
                  lists:sort(agent_tools:list_tools())),
     [?assertEqual({error, {unknown_tool, T}}, agent_tools:execute_tool(T, #{}))
      || T <- [shell, http_request, fetch_url, web_search, file_write, reload_module, jina_search]],

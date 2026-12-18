@@ -27,6 +27,9 @@ enabled() -> os:getenv("EAGENT_SMTP_HOST", "") =/= "".
 
 %% An event happened (eagent_events): mail its owner if it needs them.
 -spec event(map()) -> ok.
+%% commerce requests go to the Averato Messenger only (eagent_averato), never by mail
+event(#{type := <<"approval.requested">>, data := #{kind := <<"commerce">>}}) ->
+    ok;
 event(#{type := T} = Event) when T =:= <<"approval.requested">>; T =:= <<"alert.opened">> ->
     case enabled() of
         true -> gen_server:cast(?MODULE, {event, Event});
@@ -42,6 +45,7 @@ message(#{type := <<"approval.requested">>, instance := I, data := D}, Links) ->
         <<"write">> -> <<"a change on the target">>;
         <<"api_url">> -> <<"a team asks to call a URL">>;
         <<"proposal">> -> <<"a proposal from the agent">>;
+        <<"commerce">> -> <<"a purchase, a change to what it sells, or a new seller">>;
         _ -> <<"a learned procedure going live">>
     end,
     {<<"[eagent] ", I/binary, " waits for you: ", What/binary>>,

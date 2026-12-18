@@ -25,7 +25,11 @@
 
 bin() -> filename:join(code:lib_dir(agents), "../../../../tools/peer/testdata/eagent-peer-bin").
 
-built() ->
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() ->
     P = code:priv_dir(agents),
     lists:all(fun(F) -> filelib:is_regular(filename:join(P, F)) end, ["averato-pq-keyd", "libaverato_pq_nif.so"])
         andalso filelib:is_regular(bin()).

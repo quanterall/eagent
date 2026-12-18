@@ -63,10 +63,15 @@ related_ids(P, Profiles) ->
 -spec ask(binary(), binary(), binary()) -> {ok, map()} | {error, term()}.
 ask(From, To, Question) when is_binary(Question), byte_size(Question) > 0,
                              byte_size(Question) =< ?MAX_QUESTION ->
-    Profiles = all_profiles(),
+    Profiles = profiles_around(From),
     case {maps:find(From, Profiles), maps:find(To, Profiles)} of
         {error, _} -> {error, {unknown_instance, From}};
-        {_, error} -> {error, {unknown_owner, To}};
+        %% not among From's related owners: one that exists is not related
+        {_, error} ->
+            case where(To) of
+                none -> {error, {unknown_owner, To}};
+                _ -> {error, {not_related, To}}
+            end;
         {{ok, FP}, {ok, TP}} ->
             case lists:member(To, related_ids(FP, Profiles)) of
                 false -> {error, {not_related, To}};
@@ -187,7 +192,7 @@ tool(_) ->
 
 %% The instances From may ask, with what each is.
 whom_to_ask(From) ->
-    Profiles = all_profiles(),
+    Profiles = profiles_around(From),
     case maps:find(From, Profiles) of
         {ok, FP} ->
             case related_ids(FP, Profiles) of
@@ -233,8 +238,8 @@ local_health(Id) ->
 
 %% The dependencies' health, as lines for an analysis request; <<>> without any.
 -spec context(map()) -> binary().
-context(P) ->
-    Profiles = all_profiles(),
+context(#{<<"id">> := Id} = P) ->
+    Profiles = profiles_around(Id),
     case maps:get(depends_on, related(P, Profiles)) of
         [] -> <<>>;
         Deps ->
@@ -274,6 +279,15 @@ terminate(_Reason, _S) -> ok.
 code_change(_OldVsn, S, _Extra) -> {ok, S}.
 
 %% -- Internal -----------------------------------------------------------------------
+
+%% What one question needs: the instance and its related owners. On a single
+%% node, from device_profiles' dependents index (relations_of/1); in a cluster,
+%% every live node's owners, since related ones may live elsewhere.
+profiles_around(Id) ->
+    case catch_list(fun eagent_cluster:peer_nodes/0) of
+        [] -> device_profiles:relations_of(Id);
+        _ -> all_profiles()
+    end.
 
 %% Every owner: this node's, and in a cluster every live node's (this
 %% node's win on the same id).

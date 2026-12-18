@@ -7,7 +7,11 @@
 
 -define(V1, <<"9ec14806151afae3aa51a8861ca4788cfe39727d32c22fab8d1f92f30daae3eb">>).
 
-built() -> filelib:is_regular(filename:join(code:priv_dir(agents), "averato-pq-keyd")).
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() -> filelib:is_regular(filename:join(code:priv_dir(agents), "averato-pq-keyd")).
 
 upkeep_test_() ->
     case built() of

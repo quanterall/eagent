@@ -1,5 +1,170 @@
 # Changelog
 
+## 0.5.0 (2026-12-18)
+
+The first published release since 0.3.1: it contains 0.4.0 below, which was not published on its own.
+
+- **Bridge-out: the step reaches the phone.** eagent answered `market.bring-back` with the `market.step` in its reply,
+  which the companion drops (it sends a reply's frames only when they are `market.signed`), and its `args.amount` held
+  eagent's whole record. The step is now queued in `market` as every step is, with the amount. A step eagent asks for
+  on its own (`pay`, `settle`) is now logged too.
+
+- **The companion (`tools/peer`) recovers from a half-dead meeting point:** every write to it has a deadline, and a
+  read with nothing for 90 seconds ends the connection (its pings go every 25 seconds and are answered), which is
+  then made again and joined with every pairing. Before, a connection that stopped reading blocked a write while
+  holding the connection's lock, and with it the pairings refresh: pairings added later were never joined until the
+  companion was restarted (seen on the test city, 17 December 2026).
+- **The published tree carries no address of the Averato test city:** a test used its contract addresses; it now
+  uses made-up ones, and takes the real ones from `EAGENT_PINS` only to write a vector for the Averato team.
+- **Market: AVERa deals and the bridge-out, as the Averato platform deployed them** (its notes of 17 December 2026):
+  - **The ring in every step:** an AVERa deal's ring now goes with every step eagent asks the key process to sign
+    (`approve`, `dispute`, `settle` and `cancel` as well as `open` and `pay`). Before, those four would have been
+    checked against the AVER escrow.
+  - **`bridge_out(holder, amount, ref)`:** three arguments. The `ref` is the Ledger's operation id (it labels the AVER
+    minted and moves nothing), so only its shape is checked, a lowercase UUID; anything else is `bad_ref`.
+  - **Tested on the Averato team's own vectors** (test fixtures, not published): every step they signed gives
+    eagent the same `sign_bytes` and their signature verifies with the agent's key; every one they refuse, eagent
+    refuses (another holder, more than asked, not the pinned EnergyMint, another account, a `ref` that isn't an
+    operation id, `bridge_in`; and four misrouted AVERa/AVER market steps).
+- **AVERa: the signed text is JCS again, as the Averato platform's contract builds it** (its answer of 17 December
+  2026, which settled the encoding; a `|`-joined line had been proposed and was used briefly):
+  `"averato-x402-v1:"` and the authorization's JCS. The contract's rules apply before anything is signed: no field
+  holds `"`, `\` or a control character (the only characters JCS escapes, so both texts are byte for byte the same),
+  the reference at most 512 bytes, the nonce 64 lowercase hex characters, the amount decimal without leading zeros.
+  The buyer doesn't ask its signer for anything else, and `eagent-signer` refuses it. The worked example
+  (`AVERA_X402_VECTOR`) uses RFC 8032's test key.
+- **Market formats v0.3 and v0.4, and the bridge-out step** (the Averato team's requests of 13 December 2026):
+  - **v0.3, a relay is paid in introductions, never money:** an offer's `relay_contacts_max` (1 to 50, or null); a
+    relay contract's pay `contacts` with a count no more than the offer allows; a purchase's fee always `0`, so
+    `open` is called with fee 0 and nothing is bonded. v0.2's money (`relay_fee_max`, `bp`, `fixed`, a fee above 0)
+    is refused with `a_relay_paid_in_money`. Deals opened under v0.2 still have their seller's bond step.
+  - **v0.4, an offer's ring in its signed terms:** `ring` `AVER` (the default when absent) or `AVERa` (the Agent
+    Ring); `AVERa` only where its escrow and token are pinned (`market_escrow_at`, `agent_token` in `chain.json`),
+    else `ring_not_served_here`; anything else `bad_ring`. A deal is in its offer's ring: its steps go to that
+    ring's escrow and token, checked by address, since AverToken and AgentToken share function ids.
+  - **bridge-out (§9.3):** the owner asks over the paired channel (`market.bring-back {amount}`); the agent then
+    signs `EnergyMint.bridge_out(holder, amount)` with no deal ref, only for exactly that amount, from its own
+    account, to the pinned `energy_mint`, and only when the key process agrees too.
+  - **Vectors:** `EAGENT_MARKET_VECTORS` (format 2: v0.3, and a v0.4 AVERa offer) and `EAGENT_BRIDGE_OUT_VECTOR`,
+    made with a transaction encoder checked byte for byte against five of the Ledger's own transactions.
+- **No dependency on the Averato team's library `averato_pq`:** its sources (`native/averato_pq`, `native/build.sh`)
+  and its Erlang wrapper are no longer in this repository, and the image no longer builds it. eagent builds, tests and
+  runs with nothing that is not here. Without it, as in the published tree since 0.3.0: no ML-DSA backend
+  (`pq_backend` stays `eagent_pq_none`, which refuses), the agent network refuses a caller's membership bundle with a
+  reason instead of crashing, and its tests skip. A test runs only where the module is installed, not where files of
+  an old build are left. This also makes `main`'s CI pass again (0.4.0's `check` failed on the missing NIF).
+- **Paying in AVERa on the Averato test city** (the Averato team's proposal of 17 December 2026): x402 with the
+  Averato gateway as the facilitator (`commerce_avera`, docs/commerce-testnet.md).
+  - **The agent signs an authorization it can read,** not a prepared chain transaction: the payer, payee, amount,
+    asset, network, the order's reference, an expiry and a nonce, as JCS behind `"averato-x402-v1:"`, its SHA-256
+    signed with ed25519. Accounts are æternity's `ak_` (checked against the Averato team's own account ids).
+  - **`eagent-signer`** holds an ed25519 key for it (`--avera-key`, `new-avera-key`), with its own limits in
+    millionths, and signs it at `POST /authorization` only for its account, on the test city, in AVERa, within its
+    limits and payees. Checked live: signed and verified, and refused above a payment's and a day's limit, for another
+    network, account or asset.
+  - **A facilitator per network** (the commerce `facilitators` map): an Averato network is settled by its own gateway
+    and never by the local ledger.
+  - **A seller's own x402 network and asset** (`commerce.sell.x402`): the test city sells AVERa in its millionths,
+    and never a USD price as AVERa.
+
+## 0.4.0 (2026-12-16, not published on its own: part of 0.5.0)
+
+- **Many instances in one node** (10,000 owner agents): no scan of every profile or alert on the hot paths.
+  - Readings are written by their callers and kept as files even when the store runs.
+  - A question's owners come from the dependents index.
+  - Open alerts are indexed by instance, and saved once a burst.
+  - Tool calls and model connections are sized for it.
+  - The fast path no longer learns an answer that claims an action the run did not take.
+- **Reordering** (`commerce.buy.reorder`): below its level, an instance's own product is bought again from a listed
+  seller, through `commerce_buy`'s limits and its owner's approval; once, until the stock was back at its level
+  (`commerce.reorder` on the timeline; the Catalog tab's Reorder column).
+- **MPP sessions** (`commerce_mpp_session`, draft-evm-session-00): a payment channel. One deposit into an escrow (an
+  EIP-3009 transfer whose nonce binds it to the channel), a voucher a request (EIP-712, cumulative), settled at close:
+  the seller gets what the vouchers say, the buyer the rest back. A stale or replayed voucher is refused. The escrow is
+  the local ledger only: a real chain needs a contract and a gas-paying key. An instance sells over it with
+  `"sessions": true`; `eagent-signer` signs vouchers on test networks.
+- **x402 `upto`:** a buyer signs a Permit2 transfer for the most it pays; the seller sells what it has and settles that
+  much only (`commerce_x402`, scheme `upto`; a seller's profile `"upto": true`; `commerce_buy` with `up_to`). The local
+  ledger checks it as x402's proxy and Permit2 do; a facilitator's `/supported` names who settles it. `eagent-signer`
+  signs it within its limits (counted at the most), for x402's upto proxy only.
+- **Any EIP-712 typed data** (`commerce_eip712:digest/1`, `signer/2`), checked against the EIP's own example.
+- **Finding suppliers:** an instance's public catalog at `GET /commerce/<id>`; tools `commerce_discover` (a catalog or a
+  UCP profile, by its address) and `commerce_add_seller` (listed only with the owner's approval).
+- **Refunds,** by a person only (no instance tool): `POST /api/v1/instances/:id/commerce/refunds/:order {"reason",
+  "amount"?, "restock"?, "transaction"?}`, and a Refund button on the Commerce page's sales. The money goes back the way
+  it came: a card-style charge through its PSP (`commerce_ledger:refund_charge/2`, or a backend module's `refund/3`); a
+  stablecoin sale by a transfer from `pay_to` to the payer, signed by the seller's own `refund_signer` (its key outside
+  eagent) and settled as a payment (`commerce_x402:transfer/3`, test networks only); or paid back outside eagent and
+  recorded with its transaction. Never more than was paid in all, nor more units back in stock than sold; a transfer
+  whose answer is lost counts as refunded (`outcome_unknown`). Sales figures and charts are net of refunds.
+- **Charts** on the Commerce page: sold and bought per day over 30 days, per currency (`daily` in each instance's summary).
+- **CSV export** of sales and purchases: `GET /api/v1/commerce/{sales,purchases}.csv?from=&to=&instance=` (a team's
+  token: its own instances), with links and dates on the Sales and Purchases tabs. Cells a spreadsheet would run are
+  quoted.
+- **The instance page** shows what it sells and buys: products and stock, the last sales and purchases, what waits for
+  its owner, a link to the Commerce page.
+- **Commerce in the Averato Messenger only:** a purchase to approve comes as a proposal card, approved or rejected there
+  (by a key of the same instance); a payment whose answer was lost is a message. No mail for these.
+- **The dashboard's Commerce page** (`/eagents/commerce.html`, a link on every page): overview, what needs a decision,
+  purchases (approve, reject), sales, the catalog (a person's price and stock changes). `GET /api/v1/commerce`: every
+  instance that sells or buys, with a summary, across the cluster; `POST /api/v1/instances/:id/commerce/products/:sku`.
+  A purchase's failure is kept in words (the seller's reason), not as an Erlang term.
+- **Real test-network settlement** (docs/commerce-testnet.md): `COMMERCE_FACILITATOR_URL` (e.g.
+  https://x402.org/facilitator) settles x402 and MPP `evm` (as the same EIP-3009 transfer) in test USDC on Base Sepolia;
+  `COMMERCE_NETWORKS`, test networks only (others dropped). Tools, in Erlang, outside eagent: `tools/commerce/x402-live`
+  (a check with no money, a test key, a real transfer) and `tools/commerce/eagent-signer` (the buyer's test key, its
+  limits, on 127.0.0.1 behind a token). Verified against the live facilitator.
+- **A payment whose answer is lost is not a failure:** a settle that times out or errs may have landed. The seller keeps
+  the hold and answers `504 payment_outcome_unknown` (no new 402 or challenge); a checkout moves to `complete_in_progress`.
+  The buyer marks it `outcome_unknown`, which still counts toward its daily limit. Nothing is retried to find out
+  (`commerce_shop`: pay may answer `{unknown, Why}`; a shop may export `unknown/2` to be told). An instance's shop
+  keeps such an order held on disk, across restarts; a person decides it from the chain:
+  `POST /api/v1/instances/:id/commerce/{orders|purchases}/:id {"outcome": "paid" | "not_paid"}`, also listed by `/commerce`.
+- **MPP challenges are unique:** a random `opaque` value in each. Before, the same request in the same second got the
+  same id, and so the same order and the same EIP-3009 nonce. The facilitator's name for no funds
+  (`invalid_exact_evm_insufficient_balance`) is now `payment-insufficient` too, as the spec's `insufficient_funds` is.
+- **Checkouts of several items** (ACP, UCP): `commerce_shop:buy_lines/3` holds every line or none, pays once, each
+  line its own order; an item named twice is one line; quantities from 1 to 10000. Instances' `commerce_quote` and
+  `commerce_buy` take `items`. A purchase its owner rejects shows as rejected, and no longer counts toward the day's
+  limit.
+- **Instances sell and buy** (`eagent_commerce`; README, Selling and buying): a profile's `commerce.sell` (a catalog,
+  protocols, the payee) and `commerce.buy` (an external signer, listed sellers, limits per purchase and per day).
+  - **selling** at `/commerce/<instance>/{x402,mpp,acp,ucp}` (no token: the payment is checked), its stock and sales
+    kept, each sale on its timeline;
+  - **buying:** quoted, within the limits, approved by the owner (`eagent_approvals`, kind `commerce`), never paying
+    more than approved, nor in another currency; no owner, no purchases;
+  - **tools:** `commerce_catalog`, `commerce_sales`, `commerce_sell`, `commerce_quote`, `commerce_buy`, `commerce_purchases`;
+  - **UCP with AP2 mandates** for an instance's shop (`commerce.sell.ap2`: the merchant's key at an external signer,
+    the keys it trusts), and a buyer's `mandate_key`;
+  - **the overview:** `GET /api/v1/instances/:id/commerce`, and `/commerce` in the prompt (`eagent-commerce`, an
+    Erlang escript: catalog, sales, purchases);
+  - **commerce_http** has its own httpc profile, nothing queued on a kept-alive connection: a seller calling its
+    signer on the same host and port no longer waits on itself;
+  - **apps/commerce:** a shop per instance (`{Module, Context}`), the x402 and MPP seller endpoints (`sell/3`), a
+    quote in cents paid as USDC in its six decimals, only in currencies the stablecoin stands for (USDC, USD at par;
+    `payable/2`), a buyer's limit kept to its currency.
+- **Agent commerce: five protocols, in Erlang** (`apps/commerce`, its README): x402 v2, MPP (draft-httpauth-payment-01:
+  `evm` and `stripe` charges), AP2 v0.2 (Checkout and Payment Mandates as SD-JWT chains, constraints, receipts), ACP
+  (2026-04-17 checkout sessions, delegated payment) and UCP (2026-08-25 checkout, with AP2 mandates).
+  - **for a seller,** as the swarm engine sells: `offer/1` and `steps/2` per protocol, x402's `verify/2` and `settle/2`,
+    ACP's and UCP's REST handlers over a shop with `ese_sales`'s callbacks;
+  - **for a buyer:** each protocol's client, within its own limit, signing through a signer outside eagent;
+  - **checked** against the specifications' own vectors (Keccak-256, EIP-3009 signers, MPP's HMAC bindings, AP2's encoded
+    mandate chain and its ES256 signature);
+  - **test networks only:** settlement on a simulated ledger (`commerce_ledger`) or an x402 facilitator.
+- **Documents: create, search, edit** (`eagent_docs`; README, Documents):
+  - **kept whole, with their versions,** beside the knowledge store's chunks, which each save replaces;
+  - **created** from JSON or a file: Markdown, text, Word (.docx) and PDF, read in Erlang (`eagent_doc_extract`,
+    `eagent_pdf`: page tree, object streams, embedded fonts through their ToUnicode maps);
+  - **searched** by words always, by meaning with an embeddings endpoint; one result per document, with its section;
+  - **edited** whole, by section, by find and replace, or appended to; a stale `base_version` is refused (409);
+    earlier versions read and restored;
+  - **the API:** `/api/v1/knowledge/:domain/docs[/:doc[/versions|restore|reindex]]`;
+  - **instances' tools:** `doc_search`, `doc_read`, `doc_create`, `doc_edit`; with an owner, an edit waits for
+    approval (kind `document`).
+  - **the terminal:** `/doc` in the prompt, and `eagent-doc` on its own (an Erlang escript): list, search, show, new,
+    upload, edit in `$EDITOR`, section, replace, append, tag, versions, restore, delete.
+
 ## 0.3.1 (2026-12-03)
 
 - **The sandbox:** Erlang and Elixir code runs no longer abort at random within their memory limit. The C library

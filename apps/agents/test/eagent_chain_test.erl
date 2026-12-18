@@ -10,7 +10,11 @@
 %% verifying by the account's key; everything else refused. Skipped where
 %% averato_pq isn't built (native/build.sh).
 
-built() -> filelib:is_regular(filename:join(code:priv_dir(agents), "averato-pq-keyd")).
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() -> filelib:is_regular(filename:join(code:priv_dir(agents), "averato-pq-keyd")).
 
 chain_test_() ->
     case built() of
@@ -32,7 +36,10 @@ chain_test_() ->
                  {"the market tools: offers listed, a purchase within the budget", fun market_tools/1},
                  {"market.deal: checked against eagent's record; pay asked for once", fun deal_followed/1},
                  {"decisions: release, refund, dispute, cancel only as the state and role allow", fun decisions/1},
-                 {"an offer passed to an agent with market_buy: it is asked to consider it", fun considered/1}]] end}
+                 {"an offer passed to an agent with market_buy: it is asked to consider it", fun considered/1},
+                 {"bridge-out (§9.3): only as its owner asked, from its own account, to the pinned EnergyMint", fun bridge_out/1},
+                 {"an AVERa deal: its ring in every step it asks for (the key process checks each)", fun avera_steps/1},
+                 {"an AVERa deal's steps signed after both checks; the other ring's token or escrow refused", fun avera_signed/1}]] end}
     end.
 
 vectors() ->
@@ -208,7 +215,7 @@ party(Name) -> {ok, Pub, Priv} = eagent_sig:keygen(ed25519, Name), {eagent_sig:i
 terms(Category) ->
     #{<<"title">> => <<"Bread, 1 kg">>, <<"description">> => <<"Rye">>, <<"category">> => Category,
       <<"charter_categories">> => [], <<"price">> => <<"2500000">>, <<"quantity">> => 20,
-      <<"delivery">> => <<"pick-up, Varna centre">>, <<"relay_fee_max">> => #{<<"kind">> => <<"bp">>, <<"value">> => <<"800">>},
+      <<"delivery">> => <<"pick-up, Varna centre">>, <<"relay_contacts_max">> => 8,
       <<"seller_account">> => <<"ak_23RoEkc1EudU4wyscXJ2s1v3ZT23REjAxpSruUkQvBEmz9LBm8">>, <<"lock_hours">> => 336}.
 
 offer({Sid, Pub, Priv}, Terms) ->
@@ -216,8 +223,10 @@ offer({Sid, Pub, Priv}, Terms) ->
                                      Priv, Pub, Terms),
     I.
 
-relay({Sid, SPub, SPriv}, {Rid, RPub, RPriv}, OfferSha, Bp) ->
-    F = [Sid, Rid, OfferSha, <<"bp">>, Bp, ts(86400), <<"ak_pzM3irqC1RTDuggLBK1LzGNbmsg4SbX8VE5FYdxCkC8ZDGbcb">>],
+%% a relay contract (formats v0.3): paid in introductions, `contacts` and a count
+relay(Seller, Relay, OfferSha, Count) -> relay(Seller, Relay, OfferSha, <<"contacts">>, Count).
+relay({Sid, SPub, SPriv}, {Rid, RPub, RPriv}, OfferSha, Kind, Value) ->
+    F = [Sid, Rid, OfferSha, Kind, Value, ts(86400), <<"ak_pzM3irqC1RTDuggLBK1LzGNbmsg4SbX8VE5FYdxCkC8ZDGbcb">>],
     {ok, A} = eagent_membership:item(<<"fvllmp-market-relay">>, F, SPriv, SPub),
     {ok, B} = eagent_membership:item(<<"fvllmp-market-relay">>, F, RPriv, RPub),
     [A, B].
@@ -236,15 +245,33 @@ offer_in(_) ->
     Seller = party(<<"seller">>), Relay = party(<<"relay">>),
     O = offer(Seller, terms(<<"food">>)),
     Sha = sha(maps:get(<<"statement">>, O)),
-    {ok, Sha} = eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, Sha, <<"500">>),
+    {ok, Sha} = eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, Sha, <<"5">>),
                                                                   <<"from_name">> => <<"Ivan">>, <<"via">> => element(1, Relay)}),
     %% terms changed after signing; a relay contract signed twice by the seller; for another offer
     ?assertEqual({error, terms_hash}, eagent_market:offer_in(<<"buyer-agent">>, ?KEY,
                      #{<<"offer">> => O#{<<"body">> := (terms(<<"food">>))#{<<"price">> => <<"1">>}}})),
-    [A, _] = relay(Seller, Relay, Sha, <<"500">>),
+    [A, _] = relay(Seller, Relay, Sha, <<"5">>),
     ?assertEqual({error, relay_signers}, eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => [A, A]})),
     ?assertEqual({error, relay_not_for_this_offer},
-                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, sha(<<"x">>), <<"500">>)})),
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, sha(<<"x">>), <<"5">>)})),
+    %% formats v0.3: a relay is never paid in money; no more introductions than the offer allows
+    ?assertEqual({error, a_relay_paid_in_money},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, Sha, <<"bp">>, <<"500">>)})),
+    ?assertEqual({error, a_relay_paid_in_money},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, Sha, <<"fixed">>, <<"1">>)})),
+    ?assertEqual({error, more_contacts_than_the_offer_allows},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => O, <<"relay">> => relay(Seller, Relay, Sha, <<"9">>)})),
+    V2 = offer(Seller, maps:remove(<<"relay_contacts_max">>, (terms(<<"food">>))#{<<"relay_fee_max">> => #{<<"kind">> => <<"bp">>, <<"value">> => <<"800">>}})),
+    ?assertEqual({error, a_relay_paid_in_money}, eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => V2, <<"relay">> => null})),
+    NoRelay = offer(Seller, (terms(<<"food">>))#{<<"relay_contacts_max">> => null}),
+    NoRelaySha = sha(maps:get(<<"statement">>, NoRelay)),
+    ?assertEqual({error, the_offer_takes_no_relay},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => NoRelay, <<"relay">> => relay(Seller, Relay, NoRelaySha, <<"1">>)})),
+    %% formats v0.4: the ring in the signed terms; AVERa only where the Agent Ring is pinned (not here)
+    ?assertEqual({error, ring_not_served_here},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => offer(Seller, (terms(<<"food">>))#{<<"ring">> => <<"AVERa">>})})),
+    ?assertEqual({error, bad_ring},
+                 eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => offer(Seller, (terms(<<"food">>))#{<<"ring">> => <<"aver">>})})),
     %% a tools offer, and the relayed bread offer, kept
     T = offer(Seller, terms(<<"tools">>)),
     {ok, _} = eagent_market:offer_in(<<"buyer-agent">>, ?KEY, #{<<"offer">> => T, <<"relay">> => null}),
@@ -261,7 +288,7 @@ buying(_) ->
     %% 3 loaves: 7.5 AVER, the relay's 5 %: 0.375 AVER
     {ok, #{deal_ref := Ref, frame := #{<<"item">> := Item}}} = eagent_market:buy(<<"buyer-agent">>, Bread, 3),
     St = maps:get(<<"statement">>, Item),
-    [<<"fvllmp-market-purchase">>, Buyer, _Seller, Bread, RelaySha, <<"3">>, <<"7500000">>, <<"375000">>, <<"1209600000">>,
+    [<<"fvllmp-market-purchase">>, Buyer, _Seller, Bread, RelaySha, <<"3">>, <<"7500000">>, <<"0">>, <<"1209600000">>,
      Pid, _Issued, Ref] = Fields = binary:split(St, <<"|">>, [global]),
     ?assertEqual(Buyer, id_of_agent(<<"buyer-agent">>)),
     ?assertMatch(<<_:64/binary>>, RelaySha),
@@ -294,7 +321,7 @@ answered(_) ->
                                                                                         <<"item">> => Wrong})),
     {ok, Counter} = eagent_membership:item(<<"fvllmp-market-purchase">>, Fields, SPriv, SPub),
     {ok, accepted} = eagent_market:answer_in(<<"buyer-agent">>, #{<<"ref">> => Ref, <<"outcome">> => <<"accepted">>, <<"item">> => Counter}),
-    {ok, #{<<"role">> := <<"buyer">>, <<"price">> := <<"7500000">>, <<"fee">> := <<"375000">>,
+    {ok, #{<<"role">> := <<"buyer">>, <<"price">> := <<"7500000">>, <<"fee">> := <<"0">>,
            <<"relay_account">> := <<"ak_pzM3", _/binary>>}} = eagent_market:deal(<<"buyer-agent">>, Ref),
     [_, _, #{<<"type">> := <<"market.step">>, <<"ref">> := Ref, <<"step">> := <<"open">>}] = market_frames(),
     ?assertEqual({error, already_answered}, eagent_market:answer_in(<<"buyer-agent">>, #{<<"ref">> => Ref, <<"outcome">> => <<"accepted">>,
@@ -307,10 +334,10 @@ party_again(Name) ->
 
 eagent_keyd_pub(Name) -> case eagent_keyd:pub(Name) of {ok, P, _} -> {ok, P}; E -> E end.
 
-%% eagent's market vectors, for the Averato team's marketfmt.js: a relayed
-%% offer, the agent's purchase exactly as eagent signs it, and the seller's
-%% countersignature, with every number the formats define (price, fee,
-%% lock_ms, deal_ref). Test-only keys, made for this run. Written when
+%% eagent's market vectors (formats v0.3), for the Averato team's marketfmt.js: a
+%% relayed offer (its relay paid in introductions), the agent's purchase exactly as eagent
+%% signs it (fee 0), and the seller's countersignature, with every number the formats
+%% define (price, fee, lock_ms, deal_ref). Test-only keys, made for this run. Written when
 %% EAGENT_MARKET_VECTORS names a file; otherwise only checked.
 market_vectors(_) ->
     Budget = #{<<"budget">> => #{<<"per_purchase">> => <<"9000000">>, <<"per_period">> => <<"9000000">>,
@@ -319,7 +346,7 @@ market_vectors(_) ->
     Seller = party(<<"vec-seller">>), Relay = party(<<"vec-relay">>),
     O = offer(Seller, terms(<<"food">>)),
     OSha = sha(maps:get(<<"statement">>, O)),
-    R = relay(Seller, Relay, OSha, <<"500">>),
+    R = relay(Seller, Relay, OSha, <<"5">>),
     {ok, OSha} = eagent_market:offer_in(<<"vec-buyer">>, ?KEY, #{<<"offer">> => O, <<"relay">> => R}),
     {ok, #{deal_ref := Ref, frame := #{<<"item">> := P}}} = eagent_market:buy(<<"vec-buyer">>, OSha, 3),
     [_ | Fields] = binary:split(maps:get(<<"statement">>, P), <<"|">>, [global]),
@@ -327,18 +354,29 @@ market_vectors(_) ->
     {ok, Counter} = eagent_membership:item(<<"fvllmp-market-purchase">>, Fields, SPriv, SPub),
     {ok, accepted} = eagent_market:answer_in(<<"vec-buyer">>, #{<<"ref">> => Ref, <<"outcome">> => <<"accepted">>, <<"item">> => Counter}),
     Pub = fun({Id, K, _}) -> #{<<"id">> => Id, <<"public">> => eagent_membership:party(K)} end,
-    V = #{<<"format">> => <<"fvllmp-market-vectors/1">>, <<"made_by">> => <<"eagent (eagent_chain_test, market_vectors/1)">>,
+    V = #{<<"format">> => <<"fvllmp-market-vectors/2">>, <<"formats">> => <<"market formats v0.3">>,
+          <<"made_by">> => <<"eagent (eagent_chain_test, market_vectors/1)">>,
           <<"warning">> => <<"TEST-ONLY keys, made for this run. Never use them.">>,
           <<"parties">> => #{<<"seller">> => Pub(Seller), <<"relay">> => Pub(Relay),
                              <<"buyer_agent">> => #{<<"id">> => id_of_agent(<<"vec-buyer">>)}},
           <<"offer">> => O, <<"offer_sha256">> => OSha,
           <<"relay_contract">> => R, <<"relay_contract_sha256">> => sha(maps:get(<<"statement">>, hd(R))),
           <<"purchase">> => P, <<"seller_countersignature">> => Counter,
-          <<"expect">> => #{<<"quantity">> => 3, <<"price">> => <<"7500000">>, <<"fee">> => <<"375000">>,
-                            <<"fee_rule">> => <<"bp 500: floor(7500000 x 500 / 10000)">>,
+          <<"expect">> => #{<<"quantity">> => 3, <<"price">> => <<"7500000">>, <<"fee">> => <<"0">>,
+                            <<"fee_rule">> => <<"always 0 (formats v0.3: a relay is paid in introductions, never money)">>,
+                            <<"relay_pay">> => #{<<"pay_kind">> => <<"contacts">>, <<"pay_value">> => <<"5">>,
+                                                 <<"relay_contacts_max">> => 8},
                             <<"lock_ms">> => <<"1209600000">>, <<"deal_ref">> => Ref,
                             <<"deal_ref_rule">> => <<"first 32 hex of SHA-256 of the statement's fields before it, joined with |">>},
-          <<"seller">> => Sid},
+          <<"seller">> => Sid,
+          %% formats v0.4: an offer in the Agent Ring, the ring inside the signed terms
+          <<"v0_4_avera_offer">> => begin
+              AO = offer(Seller, (terms(<<"services">>))#{<<"ring">> => <<"AVERa">>, <<"title">> => <<"An hour of inference">>,
+                                                          <<"price">> => <<"250000">>, <<"delivery">> => <<"over the network">>}),
+              #{<<"offer">> => AO, <<"offer_sha256">> => sha(maps:get(<<"statement">>, AO)),
+                <<"expect">> => #{<<"ring">> => <<"AVERa">>, <<"escrow">> => <<"market_escrow_at">>, <<"token">> => <<"agent_token">>,
+                                  <<"where_not_pinned">> => <<"ring_not_served_here">>}}
+          end},
     case os:getenv("EAGENT_MARKET_VECTORS") of
         F when is_list(F), F =/= "" -> ok = file:write_file(F, json:format(V)), ?debugFmt("market vectors written to ~s", [F]);
         _ -> ok
@@ -423,7 +461,7 @@ deal_followed(_) ->
                               <- maps:get(<<"deals">>, element(2, {ok, read_market(<<"buyer-agent">>)}), #{})],
     Chain = #{<<"ref">> => Ref, <<"state">> => <<"opened">>, <<"paid">> => false, <<"bonded">> => false,
               <<"seller">> => maps:get(<<"seller_account">>, D), <<"relay">> => maps:get(<<"relay_account">>, D),
-              <<"price">> => <<"7500000">>, <<"fee">> => <<"375000">>, <<"lock_until">> => null,
+              <<"price">> => <<"7500000">>, <<"fee">> => <<"0">>, <<"lock_until">> => null,
               <<"disputed">> => false, <<"dispute_until">> => null, <<"release_by">> => [], <<"refund_by">> => []},
     Steps = fun() -> [F || #{<<"type">> := <<"market.step">>, <<"ref">> := R} = F <- market_frames(), R =:= Ref] end,
     N0 = length(Steps()),
@@ -498,3 +536,100 @@ considered(_) ->
     after
         meck:unload(eagent_chat), meck:unload(device_profiles)
     end.
+
+%% bridge-out (AGENT_PEER_PROTOCOL §9.3): the owner asks over the paired channel for part of
+%% the agent's AVERa back; the step is kept; a signature is asked for with no deal ref and
+%% given only for exactly that amount, from the agent's own account, to the pinned
+%% EnergyMint, and only once the key process agrees too.
+bridge_out(#{dir := T}) ->
+    ok = member(<<"bo-agent">>, [<<"dm">>, <<"market:buy">>]),
+    {ok, Acc} = eagent_chain:open_account(<<"bo-agent">>),
+    %% where the Agent Ring isn't pinned: refused
+    ?assertEqual({error, ring_not_served_here}, eagent_market:bring_back(<<"bo-agent">>, ?KEY, #{<<"amount">> => <<"250000">>})),
+    Pins = T ++ "/keys/chain.json",
+    {ok, Old} = file:read_file(Pins),
+    Em = eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"energy mint">>)),
+    ok = file:write_file(Pins, json:encode((json:decode(Old))#{<<"energy_mint">> => Em,
+        <<"market_escrow_at">> => eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"escrow at">>)),
+        <<"agent_token">> => eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"agent token">>))})),
+    try
+        %% not asked for yet, by its owner: nothing signed
+        Tx = eagent_aechain_ring_test:bridge_out(Acc, Em, Acc, 250000),
+        ?assertEqual({error, not_asked_for},
+                     eagent_market:sign(<<"bo-agent">>, #{<<"purpose">> => <<"tx">>, <<"id">> => <<"1">>, <<"step">> => <<"bridge-out">>, <<"tx">> => Tx})),
+        ?assertEqual({error, bad_amount}, eagent_market:bring_back(<<"bo-agent">>, ?KEY, #{<<"amount">> => <<"-5">>})),
+        %% the owner asks: the step kept, the phone asked to prepare it
+        Step = #{<<"type">> => <<"market.step">>, <<"step">> => <<"bridge-out">>, <<"args">> => #{<<"amount">> => <<"250000">>}},
+        ?assertEqual({ok, Step}, eagent_market:bring_back(<<"bo-agent">>, ?KEY, #{<<"amount">> => <<"250000">>})),
+        %% and queued for the phone in "market", as every step is (not only in the answer)
+        {Queued, _} = eagent_averato:replies(?KEY, <<"market">>, undefined, 100),
+        ?assert(lists:member(Step, [F || #{frame := F} <- Queued])),
+        Sign = fun(X) -> eagent_market:sign(<<"bo-agent">>, #{<<"purpose">> => <<"tx">>, <<"id">> => <<"2">>,
+                                                             <<"step">> => <<"bridge-out">>, <<"tx">> => X}) end,
+        %% another amount, another holder, another contract: eagent's own check refuses
+        ?assertEqual({error, another_amount}, Sign(eagent_aechain_ring_test:bridge_out(Acc, Em, Acc, 250001))),
+        ?assertEqual({error, not_own_holder},
+                     Sign(eagent_aechain_ring_test:bridge_out(Acc, Em, <<"ak_pzM3irqC1RTDuggLBK1LzGNbmsg4SbX8VE5FYdxCkC8ZDGbcb">>, 250000))),
+        ?assertEqual({error, not_the_pinned_contract},
+                     Sign(eagent_aechain_ring_test:bridge_out(Acc, eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"x">>)), Acc, 250000))),
+        %% exactly what was asked: eagent's check passes; the signature then needs the key
+        %% process to agree (an averato-pq-keyd that knows bridge-out), or nothing is signed
+        case Sign(Tx) of
+            {ok, #{<<"type">> := <<"market.signed">>, <<"account">> := Acc}} -> ok;
+            {error, Why} -> ?debugFmt("bridge-out passed eagent's check; the key process here refused it: ~0p", [Why])
+        end
+    after
+        ok = file:write_file(Pins, Old)
+    end.
+
+%% An AVERa deal's ring goes with every step eagent asks for, not only open and pay: the key
+%% process (and eagent's own check) send each to the Agent Ring's escrow and token by it.
+%% An AVER deal's steps name no ring, as before v0.4.
+avera_steps(_) ->
+    Ref = <<"0123456789abcdef0123456789abcdee">>,
+    Aver = <<"0123456789abcdef0123456789abcded">>,
+    Deal = #{<<"role">> => <<"buyer">>, <<"seller_account">> => <<"ak_23RoEkc1EudU4wyscXJ2s1v3ZT23REjAxpSruUkQvBEmz9LBm8">>,
+             <<"relay_account">> => null, <<"price">> => <<"7500000">>, <<"fee">> => <<"0">>, <<"lock_ms">> => <<"1209600000">>},
+    ok = eagent_market:record_deal(<<"ring-agent">>, Ref, Deal#{<<"ring">> => <<"AVERa">>}),
+    ok = eagent_market:record_deal(<<"ring-agent">>, Aver, Deal),
+    Steps = [{<<"open">>, #{}}, {<<"pay">>, #{}}, {<<"approve">>, #{<<"outcome">> => <<"release">>}},
+             {<<"dispute">>, #{}}, {<<"settle">>, #{}}, {<<"cancel">>, #{}}],
+    Pending = fun(R) -> maps:get(R, maps:get(<<"pending">>, read_market(<<"ring-agent">>))) end,
+    [begin
+         {ok, _} = eagent_market:want_step(<<"ring-agent">>, Ref, S, A),
+         ?assertMatch(#{<<"step">> := S, <<"ring">> := <<"AVERa">>}, Pending(Ref)),
+         {ok, _} = eagent_market:want_step(<<"ring-agent">>, Aver, S, A),
+         ?assertNot(is_map_key(<<"ring">>, Pending(Aver)))
+     end || {S, A} <- Steps].
+
+%% An AVERa deal's pay and approve go through both checks (eagent's, then the key process's)
+%% to the Agent Ring's token and escrow; the same step to AVER's token or escrow is refused.
+%% Needs a key process that knows the Agent Ring (averato_pq at 988a4c9 or later).
+avera_signed(#{dir := T}) ->
+    {ok, Acc} = eagent_chain:account(<<"chain-agent">>),
+    Pins = T ++ "/keys/chain.json",
+    {ok, Old} = file:read_file(Pins),
+    #{<<"market_escrow">> := Esc, <<"aver_token">> := Tok} = Pinned0 = json:decode(Old),
+    EscAt = eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"escrow at">>)),
+    TokAt = eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"agent token">>)),
+    ok = file:write_file(Pins, json:encode(Pinned0#{<<"market_escrow_at">> => EscAt, <<"agent_token">> => TokAt,
+                                                    <<"energy_mint">> => eagent_aechain:encode_address(<<"ct">>, crypto:hash(sha256, <<"energy mint">>))})),
+    try
+        Ref = <<"0123456789abcdef0123456789abcdea">>,
+        Pay = #{<<"step">> => <<"pay">>, <<"ref">> => Ref, <<"amount">> => <<"2500000">>, <<"ring">> => <<"AVERa">>},
+        Approve = #{<<"step">> => <<"approve">>, <<"ref">> => Ref, <<"outcome">> => <<"release">>, <<"ring">> => <<"AVERa">>},
+        Sign = fun(Tx, Step) -> eagent_chain:sign_tx(<<"chain-agent">>, Tx, Step) end,
+        case Sign(eagent_aechain_ring_test:pay_tx(Acc, TokAt, EscAt, 2500000, Ref), Pay) of
+            {ok, #{signature := _, sign_bytes := _}} ->
+                {ok, _} = Sign(eagent_aechain_ring_test:approve_tx(Acc, EscAt, Ref, <<"release">>), Approve),
+                %% AVER's token, or AVER's escrow, for an AVERa deal: refused
+                ?assertMatch({error, _}, Sign(eagent_aechain_ring_test:pay_tx(Acc, Tok, EscAt, 2500000, Ref), Pay)),
+                ?assertMatch({error, _}, Sign(eagent_aechain_ring_test:pay_tx(Acc, TokAt, Esc, 2500000, Ref), Pay)),
+                ?assertMatch({error, _}, Sign(eagent_aechain_ring_test:approve_tx(Acc, Esc, Ref, <<"release">>), Approve));
+            {error, {keyd, Why}} ->
+                ?debugFmt("SKIPPED: this key process doesn't know the Agent Ring yet (~s); averato_pq 988a4c9 does", [Why])
+        end
+    after
+        ok = file:write_file(Pins, Old)
+    end.
+

@@ -1,0 +1,187 @@
+#!/usr/bin/env escript
+%% -*- erlang -*-
+%%! +sbtu +A1
+%% eagent-commerce: what an instance sells and buys, at the terminal
+%% (GET /api/v1/instances/:id/commerce). The prompt's /commerce runs it; it
+%% also runs on its own:
+%%
+%%   eagent-commerce [-i <instance>] [overview | catalog | sales [n] | purchases [n]]
+%%
+%% It only reads. An instance buys with its commerce_buy tool, and a purchase
+%% waits for its owner: /approvals, /approve <id> in the prompt.
+%% Configuration as the prompt's: EAGENT_URL, the token from EAGENT_TOKEN_FILE
+%% (default ~/.config/eagent/token), else EAGENT_TOKEN; ~/.config/eagent/cli.env;
+%% EAGENT_INSTANCE without -i. Erlang/OTP 27 only.
+-mode(compile).
+
+-define(USAGE, "eagent-commerce [-i <instance>] [command]
+
+  overview            what it sells (stock), its last sales and purchases (the default)
+  catalog             its products: price, stock, held for payments in progress
+  sales [n]           its last n sales (default 20)
+  purchases [n]       its last n purchases and their state (default 20)
+
+  Purchases wait for the owner: /approvals and /approve <id> in the prompt.").
+
+main(Args) ->
+    try run(Args) of
+        _ -> halt(0)
+    catch
+        throw:{usage, Msg} -> io:format(standard_error, "~ts~n~n~s~n", [Msg, ?USAGE]), halt(2);
+        throw:{fail, Msg} -> io:format(standard_error, "eagent-commerce: ~ts~n", [Msg]), halt(1)
+    end.
+
+run(Args0) ->
+    ok = io:setopts(standard_io, [{encoding, unicode}]),
+    ok = io:setopts(standard_error, [{encoding, unicode}]),
+    {ok, _} = application:ensure_all_started(inets),
+    {Inst, Args} = case Args0 of
+        ["-i", I | R] -> {I, R};
+        R -> {os:getenv("EAGENT_INSTANCE", ""), R}
+    end,
+    case Args of
+        ["help" | _] -> io:format("~s~n", [?USAGE]);
+        _ ->
+            Inst =/= "" orelse throw({usage, "which instance? -i <instance> (or EAGENT_INSTANCE)"}),
+            Cfg = settings(),
+            _ = case maps:get(url, Cfg) of "https" ++ _ -> application:ensure_all_started(ssl); _ -> ok end,
+            O = request("/instances/" ++ uri_string:quote(Inst) ++ "/commerce", Cfg),
+            command(Args, O)
+    end.
+
+command([], O) -> command(["overview"], O);
+command(["overview"], O) ->
+    case maps:get(<<"sells">>, O, null) of
+        null -> io:format("sells nothing~n");
+        S ->
+            io:format("sells (~ts)~n", [lists:join(", ", maps:get(<<"protocols">>, S, []))]),
+            products(maps:get(<<"products">>, S, []))
+    end,
+    io:format("~nlast sales~n"), sales(lists:sublist(maps:get(<<"sales">>, O, []), 5)),
+    case maps:get(<<"unknown">>, O, []) of
+        [] -> ok;
+        Us ->
+            io:format("~nawaiting a decision: their payment may have gone through (check the chain)~n"),
+            [io:format("  ~ts  ~b x ~ts  ~ts~n      POST /api/v1/instances/<id>/commerce/orders/~ts {\"outcome\": \"paid\" | \"not_paid\"}~n",
+                       [when_(maps:get(<<"at">>, U, null)), maps:get(<<"qty">>, U, 0), maps:get(<<"product">>, U, <<>>),
+                        dim(clip(maps:get(<<"why">>, U, <<>>), 40)), maps:get(<<"order">>, U, <<>>)]) || U <- Us]
+    end,
+    case maps:get(<<"buys">>, O, false) of
+        true -> io:format("~nlast purchases~n"), purchases(lists:sublist(maps:get(<<"purchases">>, O, []), 5));
+        false -> io:format("~nbuys nothing~n")
+    end;
+command(["catalog"], O) ->
+    case maps:get(<<"sells">>, O, null) of
+        null -> io:format("sells nothing~n");
+        S ->
+            products(maps:get(<<"products">>, S, [])),
+            [io:format("~s  ~ts~n", [dim(binary_to_list(P)), E]) || {P, E} <- maps:to_list(maps:get(<<"endpoints">>, S, #{}))]
+    end;
+command(["sales" | N], O) -> sales(lists:sublist(maps:get(<<"sales">>, O, []), count(N)));
+command(["purchases" | N], O) -> purchases(lists:sublist(maps:get(<<"purchases">>, O, []), count(N)));
+command([C | _], _) -> throw({usage, "unknown command " ++ C}).
+
+products([]) -> io:format("  (no products)~n");
+products(Ps) ->
+    [io:format("  ~ts ~10ts  stock ~b~ts  ~ts~n",
+               [pad(maps:get(<<"sku">>, P), 20), money(maps:get(<<"price">>, P, 0), maps:get(<<"currency">>, P, <<"USD">>),
+                                                       maps:get(<<"decimals">>, P, 2)),
+                maps:get(<<"stock">>, P, 0),
+                case maps:get(<<"held">>, P, 0) of 0 -> ""; H -> dim(io_lib:format(" (~b held)", [H])) end,
+                maps:get(<<"name">>, P, <<>>)]) || P <- Ps].
+
+sales([]) -> io:format("  (none)~n");
+sales(L) ->
+    [io:format("  ~ts  ~b x ~ts  ~ts  ~ts~n",
+               [when_(maps:get(<<"at">>, S, null)), maps:get(<<"qty">>, S, 0), maps:get(<<"product">>, S, <<>>),
+                money(maps:get(<<"total">>, S, 0), maps:get(<<"currency">>, S, <<"USD">>), 2),
+                dim(clip(maps:get(<<"buyer">>, S, <<>>), 40))]) || S <- L].
+
+purchases([]) -> io:format("  (none)~n");
+purchases(L) ->
+    [io:format("  ~ts  ~-17ts ~b x ~ts from ~ts  ~ts~ts~n",
+               [when_(maps:get(<<"at">>, P, null)), maps:get(<<"status">>, P, <<>>), maps:get(<<"qty">>, P, 0),
+                maps:get(<<"sku">>, P, <<>>), maps:get(<<"seller">>, P, <<>>),
+                stable(maps:get(<<"amount">>, P, 0), maps:get(<<"currency">>, P, <<>>)),
+                case maps:get(<<"approval">>, P, null) of
+                    A when is_binary(A), map_get(<<"status">>, P) =:= <<"awaiting_approval">> -> dim(["  /approve ", A]);
+                    _ when map_get(<<"status">>, P) =:= <<"outcome_unknown">> ->
+                        dim(["  may have been paid: decide with POST /api/v1/instances/<id>/commerce/purchases/", maps:get(<<"id">>, P, <<>>)]);
+                    _ -> case maps:get(<<"error">>, P, null) of null -> ""; E -> dim(["  ", clip(E, 60)]) end
+                end]) || P <- L].
+
+%% an amount in its currency's smallest unit, as money
+stable(A, <<"usdc">>) -> money(A, <<"USDC">>, 6);
+stable(A, C) -> money(A, string:uppercase(C), 2).
+
+money(A, Cur, Dec) when is_integer(A), is_integer(Dec), Dec > 0 ->
+    P = trunc(math:pow(10, Dec)),
+    io_lib:format("~b.~*..0b ~ts", [A div P, Dec, A rem P, Cur]);
+money(A, Cur, _) -> io_lib:format("~p ~ts", [A, Cur]).
+
+count([N | _]) -> try max(1, list_to_integer(N)) catch _:_ -> throw({usage, "not a number: " ++ N}) end;
+count([]) -> 20.
+
+%% -- the API (as eagent-doc) -----------------------------------------------------------
+
+settings() ->
+    Conf = filename:join(home(), ".config/eagent"),
+    Env = case file:read_file(filename:join(Conf, "cli.env")) of
+        {ok, B} -> maps:from_list([{string:trim(K), string:trim(V)}
+                                   || L <- string:lexemes(unicode:characters_to_list(B), "\n"),
+                                      string:prefix(string:trim(L), "#") =:= nomatch,
+                                      [K, V] <- [string:split(L, "=")]]);
+        _ -> #{}
+    end,
+    Get = fun(K, Default) ->
+              case os:getenv(K) of
+                  V when is_list(V), V =/= "" -> V;
+                  _ -> maps:get(K, Env, Default)
+              end
+          end,
+    TokenFile = expand(Get("EAGENT_TOKEN_FILE", filename:join(Conf, "token"))),
+    Token = case file:read_file(TokenFile) of
+        {ok, T} -> string:trim(binary_to_list(T));
+        _ -> Get("EAGENT_TOKEN", "")
+    end,
+    #{url => string:trim(Get("EAGENT_URL", "http://127.0.0.1:8080"), trailing, "/"), token => Token}.
+
+home() -> case os:getenv("HOME") of H when is_list(H) -> H; _ -> "." end.
+
+expand("~/" ++ P) -> filename:join(home(), P);
+expand(P) -> P.
+
+request(Path, #{url := Url, token := Token}) ->
+    Headers = [{"authorization", "Bearer " ++ Token} || Token =/= ""],
+    case httpc:request(get, {Url ++ "/api/v1" ++ Path, Headers}, [{timeout, 30_000}, {connect_timeout, 5000}],
+                       [{body_format, binary}]) of
+        {ok, {{_, S, _}, _, Resp}} when S >= 200, S < 300 -> json:decode(Resp);
+        {ok, {{_, S, _}, _, Resp}} ->
+            Msg = case catch json:decode(Resp) of #{<<"error">> := E} -> E; _ -> <<>> end,
+            throw({fail, io_lib:format("GET ~ts -> HTTP ~b ~ts", [Path, S, Msg])});
+        {error, Why} -> throw({fail, io_lib:format("cannot reach ~ts (~0p)", [Url, Why])})
+    end.
+
+%% -- helpers ------------------------------------------------------------------------------
+
+clip(null, _) -> "";
+clip(B, N) when is_binary(B) -> clip(unicode:characters_to_list(B), N);
+clip(S, N) ->
+    case string:length(S) > N of
+        true -> [string:slice(S, 0, N - 1), "…"];
+        false -> S
+    end.
+
+%% at least N wide, never cut: a sku is typed as it is shown
+pad(B, N) -> S = unicode:characters_to_list(B), [S, lists:duplicate(max(0, N - string:length(S)), $\s)].
+
+when_(null) -> "";
+when_(Ms) when is_integer(Ms) ->
+    {{Y, Mo, D}, {H, Mi, _}} = calendar:system_time_to_local_time(Ms, millisecond),
+    io_lib:format("~4..0b-~2..0b-~2..0b ~2..0b:~2..0b", [Y, Mo, D, H, Mi]).
+
+dim(S) ->
+    case os:getenv("NO_COLOR") =:= false andalso io:columns() =/= {error, enotsup} of
+        true -> ["\e[2m", S, "\e[0m"];
+        false -> S
+    end.

@@ -16,7 +16,7 @@
 -module(eagent_db).
 -behaviour(gen_server).
 
--export([start_link/0, enabled/0, dir/0, load/1, sync/1, select/2, count/1, backup/1, tables/0]).
+-export([start_link/0, enabled/0, dir/0, load/1, sync/1, drop/1, select/2, count/1, backup/1, tables/0]).
 -export([rename_node/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
@@ -45,6 +45,11 @@ load(Tab) -> gen_server:call(?MODULE, {load, Tab}, 300_000).
 %% Write Tab's changes since the last sync.
 -spec sync(atom()) -> ok | {error, term()}.
 sync(Tab) -> gen_server:call(?MODULE, {sync, Tab}, 300_000).
+
+%% Tab no longer kept in the store (its rows moved elsewhere, e.g. to a file):
+%% its Mnesia table and its row hashes are dropped.
+-spec drop(atom()) -> ok.
+drop(Tab) -> gen_server:call(?MODULE, {drop, Tab}, 300_000).
 
 %% Objects of Tab matching a match specification on them, e.g.
 %% select(eagent_alerts, [{{'_', #{status => <<"open">>}}, [], ['$_']}]).
@@ -150,6 +155,10 @@ handle_call({sync, Tab}, _From, #{hashes := H} = S) ->
         Err ->
             {reply, {error, {no_table, Tab, Err}}, S}
     end;
+handle_call({drop, Tab}, _From, #{hashes := H} = S) ->
+    MT = mtab(Tab),
+    _ = lists:member(MT, mnesia:system_info(tables)) andalso mnesia:delete_table(MT),
+    {reply, ok, S#{hashes := maps:remove(Tab, H)}};
 handle_call(_, _, S) -> {reply, {error, unknown_request}, S}.
 
 handle_cast(_, S) -> {noreply, S}.

@@ -76,6 +76,9 @@ api() ->
      %% instances: profiles, chat, feedback, procedures (device_profiles_handler)
      {"/api/profiles",                          device_profiles_handler, []},
      {"/api/profiles/:id",                      device_profiles_handler, []},
+     %% what it sells and buys (before :action)
+     {"/api/profiles/:id/commerce",             commerce_admin_handler,  []},
+     {"/api/profiles/:id/commerce/:kind/:item", commerce_admin_handler, []},
      {"/api/profiles/:id/:action",              device_profiles_handler, []},
      {"/api/profiles/:id/:action/:sub",         device_profiles_handler, []},
 
@@ -91,10 +94,22 @@ api() ->
      {"/api/knowledge/vector/:domain/stats",    vector_kb_handler,       []},
      {"/api/knowledge/vector/:domain/sources",  vector_kb_handler,       []},
      {"/api/knowledge/vector/:domain/triples/:tid", vector_kb_handler,   []},
+     %% documents kept whole, with versions (before :domain/:id)
+     {"/api/knowledge/vector/:domain/docs",     documents_handler,       []},
+     {"/api/knowledge/vector/:domain/docs/:doc", documents_handler,      []},
+     {"/api/knowledge/vector/:domain/docs/:doc/:action", documents_handler, []},
+     {"/api/knowledge/vector/:domain/docs/:doc/:action/:version", documents_handler, []},
      {"/api/knowledge/vector/:domain/:id",      vector_kb_handler,       []},
      {"/api/knowledge/vector/:domain",          vector_kb_handler,       []},
 
+     %% what instances sell, to buyers paying over x402, MPP, ACP or UCP (no token: the payment is checked)
+     {"/commerce/:instance",                   commerce_handler,       catalog},
+     {"/commerce/:instance/:protocol/[...]", commerce_handler,       []},
+
      %% dashboard data: statistics, alerts, approvals, runs, map, tools, examples
+     %% every instance's commerce, for the dashboard's commerce page (before :what)
+     {"/api/eagents/commerce",                  commerce_admin_handler,  all},
+     {"/api/eagents/commerce/:what",            commerce_admin_handler,  csv},
      {"/api/eagents/stats",                     eagent_stats_handler,    []},
      %% the eagent nodes and their load (eagent_cluster)
      {"/api/cluster",                           cluster_handler,         []},

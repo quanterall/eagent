@@ -12,7 +12,8 @@ store_test_() ->
         fun late_sample_keeps_newest_last/0,
         fun max_samples_drops_oldest/0,
         fun retention_drops_old/0,
-        fun max_series_refused/0
+        fun max_series_refused/0,
+        fun many_devices/0
     ]}.
 
 start() ->
@@ -22,15 +23,35 @@ stop(Pid) ->
     gen_server:stop(Pid),
     [application:unset_env(agents, K) || K <- [metrics_max_series, metrics_max_samples, metrics_retention_ms]].
 
+%% Two readings at distinct times: two at the same millisecond are one sample (the newer),
+%% which a fast machine produced with `undefined` (now) and failed this test on main's CI.
 record_and_list() ->
+    T = erlang:system_time(millisecond),
     ?assertEqual({ok, #{stored => 2, rejected => []}},
-                 device_metrics:record(<<"pump-1">>, #{<<"pressure_bar">> => 5.2, <<"temp_c">> => 41}, undefined)),
-    {ok, _} = device_metrics:record(<<"pump-1">>, #{<<"pressure_bar">> => 5.4}, undefined),
+                 device_metrics:record(<<"pump-1">>, #{<<"pressure_bar">> => 5.2, <<"temp_c">> => 41}, T - 1000)),
+    {ok, _} = device_metrics:record(<<"pump-1">>, #{<<"pressure_bar">> => 5.4}, T),
     ?assertMatch([#{device := <<"pump-1">>, metrics := 2, samples := 3}], device_metrics:list_devices()),
     ?assertMatch([#{metric := <<"pressure_bar">>, samples := 2, last_value := 5.4},
                   #{metric := <<"temp_c">>, samples := 1, last_value := 41}],
                  device_metrics:list_metrics(<<"pump-1">>)),
     ?assertEqual([], device_metrics:list_metrics(<<"nope">>)).
+
+%% devices next to each other in the ordered keys: each lists only its own
+%% metrics, in order; an id that is a prefix of another is a device of its own
+many_devices() ->
+    T = erlang:system_time(millisecond),
+    [{ok, _} = device_metrics:record(D, #{<<"b">> => 1, <<"a">> => 2, <<"c">> => 3}, T - 1000)
+     || D <- [<<"sat-2">>, <<"sat-1">>, <<"sat-10">>, <<"sat-3">>]],
+    {ok, _} = device_metrics:record(<<"sat-1">>, #{<<"a">> => 5}, T),
+    ?assertEqual([<<"sat-1">>, <<"sat-10">>, <<"sat-2">>, <<"sat-3">>],
+                 [maps:get(device, D) || D <- device_metrics:list_devices()]),
+    ?assertMatch([#{device := <<"sat-1">>, metrics := 3, samples := 4} | _], device_metrics:list_devices()),
+    ?assertMatch([#{metric := <<"a">>, samples := 2, last_value := 5}, #{metric := <<"b">>}, #{metric := <<"c">>}],
+                 device_metrics:list_metrics(<<"sat-1">>)),
+    ?assertEqual(3, length(device_metrics:list_metrics(<<"sat-10">>))),
+    ?assert(device_metrics:known_device(<<"sat-3">>)),
+    ?assertNot(device_metrics:known_device(<<"sat-4">>)),
+    ?assertNot(device_metrics:known_device(<<"sat">>)).
 
 payload_forms() ->
     ?assertEqual({ok, 1792104000000, #{<<"p">> => 1}},
@@ -81,7 +102,8 @@ late_sample_keeps_newest_last() ->
 
 max_samples_drops_oldest() ->
     application:set_env(agents, metrics_max_samples, 5),
-    [{ok, _} = device_metrics:record(<<"d">>, #{<<"m">> => N}, undefined) || N <- lists:seq(1, 8)],
+    T = erlang:system_time(millisecond) - 1000,
+    [{ok, _} = device_metrics:record(<<"d">>, #{<<"m">> => N}, T + N) || N <- lists:seq(1, 8)],
     ?assertEqual([4, 5, 6, 7, 8], [V || {_, V} <- device_metrics:recent(<<"d">>, <<"m">>, #{})]),
     ?assertMatch([#{samples := 5}], device_metrics:list_metrics(<<"d">>)).
 
@@ -243,7 +265,7 @@ snapshot_in_background_test_() ->
          meck:new(ets_snapshot, [passthrough, no_link]),
          ets:new(snapshot_test_saves, [named_table, public]),
          ets:insert(snapshot_test_saves, {n, 0}),
-         meck:expect(ets_snapshot, save, fun(_, _) ->
+         meck:expect(ets_snapshot, save, fun(_, _, _) ->
              N = ets:update_counter(snapshot_test_saves, n, 1),
              timer:sleep(1500),
              case N of 1 -> {error, disk_full}; _ -> ok end end),

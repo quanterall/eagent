@@ -5,7 +5,14 @@
 %% and gives the bytes to sign only if it is exactly the step it asked for:
 %%
 %%   - a contract call (tag 43) from the agent's own account, amount 0;
-%%   - to the pinned MarketEscrow, or the pinned AverToken for paying;
+%%   - to the pinned MarketEscrow, or the pinned AverToken for paying; for a deal in
+%%     the Agent Ring (formats v0.4, ring AVERa) its own instances, market_escrow_at and
+%%     AgentToken: their function ids are the same as AverToken's, so only the address
+%%     says which ring moves, and the address is what is checked;
+%%   - a bridge-out (§9.3): the pinned EnergyMint's bridge_out(holder, amount, ref), the
+%%     holder the agent's own account, the amount the one its owner asked for, the ref the
+%%     Ledger's operation id (a label of the AVER minted, moving nothing: its shape only, a
+%%     lowercase UUID);
 %%   - the step's function (its id: the first 4 bytes of BLAKE2b-256 of the
 %%     name, computed here) and the deal's own arguments;
 %%   - sign_bytes = UTF-8(network_id) ‖ BLAKE2b-256(RLP(tx)), recomputed with
@@ -24,20 +31,27 @@
 -define(CONTRACT_TAG, 5).
 
 %% check(Intent, Tx, GivenSignBytes | undefined, Cfg) -> {ok, SignBytes} | {error, Why}
-%% Intent: #{step := open | pay | approve | dispute | settle | cancel,
-%%           ref := binary(), seller, relay (ak_… or none), price, fee,
-%%           lock_ms, amount (pay: what this payment is), outcome (approve)}
-%% Cfg: #{account := ak_…, network_id := binary(), escrow := ct_…, token := ct_…}
-check(Intent, Tx, Given, #{account := Acc, network_id := Net, escrow := Esc, token := Tok}) ->
+%% Intent: #{step := open | pay | approve | dispute | settle | cancel | bridge_out,
+%%           ref := binary() (not for bridge_out), seller, relay (ak_… or none), price, fee,
+%%           lock_ms, amount (pay: what this payment is; bridge_out: what is brought back),
+%%           outcome (approve), ring := avera (only for an Agent Ring deal)}
+%% Cfg: #{account := ak_…, network_id := binary(), escrow := ct_…, token := ct_…,
+%%        and where the Agent Ring is deployed: escrow_at, token_at, energy_mint}
+check(Intent, Tx, Given, #{account := Acc, network_id := Net} = Cfg) ->
     try
         {Raw, Call} = decode_tx(Tx),
         #{tag := ?CONTRACT_CALL_TX, caller := Caller, contract := Ct, amount := Amount, call := {Fn, Args}} = Call,
         Caller =:= address(Acc) orelse throw(not_own_account),
         Amount =:= 0 orelse throw(sends_tokens),
         Step = maps:get(step, Intent),
-        Ct =:= address(case Step of pay -> Tok; _ -> Esc end) orelse throw(not_the_pinned_contract),
+        {Esc, Tok} = case maps:get(ring, Intent, aver) of
+            aver -> {maps:get(escrow, Cfg), maps:get(token, Cfg)};
+            avera -> {pin(escrow_at, Cfg), pin(token_at, Cfg)}
+        end,
+        Ct =:= address(case Step of pay -> Tok; bridge_out -> pin(energy_mint, Cfg); _ -> Esc end)
+            orelse throw(not_the_pinned_contract),
         Fn =:= fn_id(fn_name(Step)) orelse throw(not_the_step),
-        ok = args(Step, Args, Intent, Esc),
+        ok = args(Step, Args, Intent#{account => Acc}, Esc),
         SB = sign_bytes(Raw, Net),
         (Given =:= undefined orelse Given =:= SB) orelse throw(sign_bytes_mismatch),
         {ok, SB}
@@ -52,7 +66,15 @@ fn_name(pay) -> <<"transfer_call">>;
 fn_name(approve) -> <<"approve">>;
 fn_name(dispute) -> <<"dispute">>;
 fn_name(settle) -> <<"settle">>;
-fn_name(cancel) -> <<"cancel">>.
+fn_name(cancel) -> <<"cancel">>;
+fn_name(bridge_out) -> <<"bridge_out">>.
+
+%% a pin of the Agent Ring's, or a refusal where it is not deployed
+pin(K, Cfg) ->
+    case maps:get(K, Cfg, undefined) of
+        V when is_binary(V) -> V;
+        _ -> throw({not_pinned, K})
+    end.
 
 fn_id(Name) -> binary:part(blake2b256(Name), 0, 4).
 
@@ -75,6 +97,15 @@ args(approve, {Ref, Outcome}, I, _) ->
     ok;
 args(S, {Ref}, I, _) when S =:= dispute; S =:= settle; S =:= cancel ->
     Ref =:= ref(I) orelse throw(another_deal),
+    ok;
+%% bridge_out(holder, amount, ref): the agent's own account, exactly what its owner asked
+%% for, and the Ledger's operation id as the ref (its shape: a lowercase UUID)
+args(bridge_out, {{address, Holder}, Amount, Ref}, I, _) ->
+    Holder =:= address(maps:get(account, I)) orelse throw(not_own_holder),
+    Amount =:= int(amount, I) orelse throw(another_amount),
+    (Amount > 0) orelse throw(another_amount),
+    (is_binary(Ref) andalso re:run(Ref, <<"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$">>,
+                                   [{capture, none}]) =:= match) orelse throw(bad_ref),
     ok;
 args(_, _, _, _) -> throw(not_the_step).
 

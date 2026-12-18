@@ -49,7 +49,8 @@ monitor_test_() ->
      fun(_) -> [{timeout, 30, fun normal_opens_nothing/0},
                 {timeout, 30, fun abnormal_opens_alert_with_analysis/0},
                 {timeout, 30, fun normal_again_resolves/0},
-                fun invalid_monitor_settings/0] end}.
+                fun invalid_monitor_settings/0,
+                {timeout, 30, fun open_index_and_saves/0}] end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()),
@@ -59,6 +60,8 @@ setup() ->
                                                           {"AGENTS_METRICS_DIR", "metrics"},
                                                           {"AGENTS_PROCEDURES_DIR", "procedures"},
                                                           {"AGENTS_STATS_DIR", "stats"}]],
+    %% these tests run checks with check_now/1: no scheduled check in between
+    application:set_env(agents, monitor_spread_ms, 3_600_000),
     {ok, _} = application:ensure_all_started(inets),
     {ok, _} = application:ensure_all_started(cowboy),
     ets:new(?CALLS, [named_table, public]), ets:insert(?CALLS, {n, 0}),
@@ -74,12 +77,14 @@ setup() ->
     {Dir, Pids}.
 
 cleanup({Dir, Pids}) ->
+    catch gen_server:stop(eagent_monitor),          %% open_index_and_saves starts a new one
     [catch gen_server:stop(P) || P <- lists:reverse(Pids)],
     application:stop(models),
     cowboy:stop_listener(?L),
     ets:delete(?CALLS),
     [os:unsetenv(V) || V <- ["AGENTS_PROFILES_DIR", "AGENTS_METRICS_DIR", "AGENTS_PROCEDURES_DIR",
                              "AGENTS_STATS_DIR", "VLLM_BASE_URL", "LLM_MODEL"]],
+    application:unset_env(agents, monitor_spread_ms),
     file:del_dir_r(Dir).
 
 normal_opens_nothing() ->
@@ -133,6 +138,79 @@ invalid_monitor_settings() ->
     ?assertEqual(<<"monitor.checks">>, Bad(#{<<"checks">> => [<<>>]})),
     ?assertEqual(<<"monitor.analyze">>, Bad(#{<<"analyze">> => <<"yes">>})),
     ?assertEqual(<<"monitor">>, Bad(<<"on">>)).
+
+%% -- the schedule: checks run by themselves, spread, nothing scanned ---------------
+
+-define(SENSOR(Id), #{<<"id">> => Id, <<"name">> => Id, <<"tools">> => [<<"device_metrics">>],
+                      <<"metrics">> => [#{<<"name">> => <<"t">>, <<"max">> => 10}],
+                      <<"monitor">> => #{<<"every_minutes">> => 1, <<"analyze">> => false}}).
+
+schedule_test_() ->
+    {setup, fun setup_schedule/0, fun cleanup/1,
+     fun(_) -> [{timeout, 30, fun scheduled_checks/0}] end}.
+
+setup_schedule() ->
+    Dir = filename:join(element(2, file:get_cwd()),
+                        "_build/test/schedule_" ++ integer_to_list(erlang:unique_integer([positive]))),
+    ok = filelib:ensure_dir(filename:join(Dir, "x")),
+    [os:putenv(V, filename:join(Dir, Sub)) || {V, Sub} <- [{"AGENTS_PROFILES_DIR", "profiles"},
+                                                          {"AGENTS_METRICS_DIR", "metrics"},
+                                                          {"AGENTS_STATS_DIR", "stats"}]],
+    application:set_env(agents, monitor_spread_ms, 300),
+    {ok, _} = profile_before_start(Dir),
+    {ok, _} = application:ensure_all_started(cowboy),
+    {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
+                                 #{env => #{dispatch => cowboy_router:compile([])}}),
+    ets:new(?CALLS, [named_table, public]),
+    {ok, _} = application:ensure_all_started(models),
+    Pids = [start(M) || M <- [agent_tools, device_metrics, device_profiles, eagent_monitor]],
+    {Dir, Pids}.
+
+%% an instance that exists before the monitor starts is scheduled from the list
+profile_before_start(Dir) ->
+    F = filename:join([Dir, "profiles", "sensor-0.json"]),
+    ok = filelib:ensure_dir(F),
+    {file:write_file(F, jsx:encode(?SENSOR(<<"sensor-0">>))), F}.
+
+scheduled_checks() ->
+    Checked = fun(Id) -> maps:is_key(checked_at, maps:get(Id, eagent_monitor:status(Id), #{})) end,
+    %% loaded at start, and added later (changed/1): both checked without check_now
+    {ok, _} = device_profiles:put_profile(?SENSOR(<<"sensor-1">>)),
+    {ok, _} = device_metrics:record(<<"sensor-1">>, #{<<"t">> => 5}, undefined),
+    wait(fun() -> Checked(<<"sensor-0">>) andalso Checked(<<"sensor-1">>) end, 200),
+    #{<<"sensor-1">> := #{checked_at := At, next_at := Next, results := [#{state := ok}]}} =
+        eagent_monitor:status(<<"sensor-1">>),
+    ?assertEqual(60_000, Next - At),
+    %% the next check is on the schedule; a deleted instance leaves it
+    #{next := Sched0} = sys:get_state(eagent_monitor),
+    ?assertEqual(Next, maps:get(<<"sensor-1">>, Sched0)),
+    ok = device_profiles:delete_profile(<<"sensor-1">>),
+    #{next := Sched1} = sys:get_state(eagent_monitor),
+    ?assertNot(maps:is_key(<<"sensor-1">>, Sched1)),
+    ?assert(maps:is_key(<<"sensor-0">>, Sched1)).
+
+%% An instance's open alerts come from the index: raised, cleared, and after a
+%% restart of the monitor; opened alerts reach the disk within about a second.
+open_index_and_saves() ->
+    I = <<"pump-idx">>,
+    Mine = fun() -> lists:sort([K || #{key := K} <- eagent_monitor:alerts(#{instance => I})]) end,
+    {ok, #{id := A1}} = eagent_monitor:raise(I, <<"k1">>, #{kind => check}),
+    {ok, #{id := A1}} = eagent_monitor:raise(I, <<"k1">>, #{kind => check}),   %% the same, not a second
+    {ok, _} = eagent_monitor:raise(I, <<"k2">>, #{kind => check}),
+    ?assertEqual([<<"k1">>, <<"k2">>], Mine()),
+    ok = eagent_monitor:clear(I, <<"k1">>),
+    ?assertEqual([<<"k2">>], Mine()),
+    ?assertEqual(<<"resolved">>, maps:get(status, alert(A1))),
+    File = filename:join(os:getenv("AGENTS_STATS_DIR"), "eagent_alerts.ets"),
+    wait(fun() -> filelib:last_modified(File) =/= 0 andalso
+                  element(2, lists:keyfind(size, 1, element(2, ets:tabfile_info(File)))) >= 2 end, 60),
+    {ok, Info} = ets:tabfile_info(File),
+    ?assert(proplists:get_value(size, Info) >= 2),
+    %% a new monitor rebuilds the index from the saved alerts
+    start(eagent_monitor),
+    ?assertEqual([<<"k2">>], Mine()),
+    ok = eagent_monitor:clear(I, <<"k2">>),
+    ?assertEqual([], Mine()).
 
 %% -- helpers -------------------------------------------------------------------
 

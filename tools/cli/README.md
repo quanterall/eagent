@@ -1,6 +1,7 @@
 # eagent at the terminal
 
-`eagent` is a prompt for eagent's instances. It's one file using Python's standard library only.
+`eagent` is a prompt for eagent's instances. It's one file using Python's standard library only; its document commands
+are `eagent-doc`, in Erlang.
 
 ```
 $ eagent
@@ -80,6 +81,53 @@ install -m 600 /dev/null ~/.config/eagent/token && $EDITOR ~/.config/eagent/toke
 | `/docs <query>` | Search the instance's documentation directly, without the model: the five best passages with their score and source. |
 | `/ingest <file>` | Add a document to the instance's documentation domain; `.md` files are split by their headings. Ingesting a file with the same name again replaces it. |
 
+## Documents
+
+The instance's documents, kept whole with their versions: created, read, searched and edited. `/doc` runs
+**`eagent-doc`**, beside `eagent`, written in Erlang (an escript; it needs Erlang/OTP 27 on this computer). It also
+runs on its own, with `-i <instance>` or `-d <domain>`.
+
+| command | what it does |
+| --- | --- |
+| `/doc list [tag]` | The documents, newest change first: id, version, when, by whom, title, tags. |
+| `/doc search <words>` | The best documents for the words, one line each: score, id, the section, the passage. By the words, and by their meaning when eagent has an embeddings model. |
+| `/doc show <doc> [-s <heading>] [-v <n>]` | The text: all of it, one section, or an earlier version. |
+| `/doc new <title> [file]` | A new Markdown document, from the file or typed (end with a line holding only `.`). |
+| `/doc upload <file> [doc]` | A file as a new document: Markdown, text, Word (.docx) or PDF, kept as its text. With `<doc>`, a new version of that one. |
+| `/doc edit <doc>` | Opens the text in `$EDITOR` (else `$VISUAL`, else vi); saving it saves a new version. If someone saved one while you edited, nothing is overwritten: you're told, and your text is kept in the file named. |
+| `/doc section <doc> <heading> [file]` | Rewrite the body under a heading (from the file, or typed). |
+| `/doc replace <doc> <find> <with> [--all]` | Replace a passage exactly as written; one that occurs more than once needs `--all`. |
+| `/doc append <doc> <text> [-s <heading>]` | Add text at the end, or at the end of a section. |
+| `/doc tag <doc> <tag,tag>` | Set its tags. |
+| `/doc versions <doc>`, `/doc restore <doc> <n>` | Its versions with who, when and why; version n saved again as the newest. |
+| `/doc delete <doc>` | Delete it, its versions and its passages in the documentation. |
+
+Edits take `-m <note>`: why, kept with the version. Quote what has spaces: `/doc replace pump.md "6 bar" "7 bar"`.
+
+```
+eagent:pump-x200> /doc section bearing-log.md Findings -m "first finding"
+(the section's new body; end with a line holding only a dot, or Ctrl-D)
+Bearing 2 runs 8 °C warmer.
+.
+saved bearing-log.md, version 2
+eagent:pump-x200> /doc versions bearing-log.md
+v2   2026-12-15 15:18  anna                   55 B  first finding
+v1   2026-12-15 15:18  anna                   37 B  created
+```
+
+## Commerce
+
+What the instance sells and buys. `/commerce` runs **`eagent-commerce`**, in Erlang beside `eagent`. It only reads: an
+instance buys with its `commerce_buy` tool, and each purchase waits for its owner, who decides it with `/approvals`
+and `/approve <id>`.
+
+| command | what it does |
+| --- | --- |
+| `/commerce` | What it sells (each product's price and stock), and its last sales and purchases. |
+| `/commerce catalog` | Its products: price, stock, how many are held for payments in progress, and where buyers buy (x402, MPP, ACP, UCP). |
+| `/commerce sales [n]` | Its last n sales: when, what, the total, the buyer. |
+| `/commerce purchases [n]` | Its last n purchases and their state; one awaiting approval shows the `/approve` to run. |
+
 ## Operations
 
 | command | what it does |
@@ -135,6 +183,8 @@ eagent ask ex-pump "is the pressure in range?"     # one question, the answer on
 eagent alerts
 eagent -i ex-pump metrics pressure_bar 30
 eagent -i ex-pump golden run
+eagent -i ex-pump doc search seal kit                 # its documents (eagent-doc, also on its own: eagent-doc -d <domain> ...)
+eagent -i ex-pump commerce purchases                  # what it bought, and what waits for approval
 eagent prove "theorem t (n : ℕ) : Even (n * (n + 1))"
 eagent run python check.py
 eagent status                                      # one line: eagent:✓ ⛁.6█ .1▁ 12⚠ (byobu uses it)
@@ -173,6 +223,8 @@ scopes apply to it as to any client:
 | `/golden` | `GET /instances/:id/golden`, `POST .../golden/run` |
 | `/metrics` | `GET /devices/:device/metrics` |
 | `/docs`, `/ingest` | `POST /knowledge/search`, `POST /knowledge/ingest` |
+| `/doc` | `GET`/`POST /knowledge/:domain/docs`, `GET`/`PUT`/`PATCH`/`DELETE …/docs/:doc`, `…/versions`, `…/restore` |
+| `/commerce` | `GET /instances/:id/commerce` |
 | `/alerts`, `/ack` | `GET /alerts`, `POST /alerts/:id/ack` |
 | `/approvals`, `/approve`, `/reject` | `GET /approvals`, `POST /approvals/:id/approve\|reject` |
 | `/templates`, `/create` | `GET /templates`, `POST /templates/:tid/instances` |

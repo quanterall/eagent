@@ -23,6 +23,10 @@
 %%   market_deals      its deals and their state on the chain
 %%   market_decide     release, refund, dispute or cancel one of its deals,
 %%                     only as its state and role allow (eagent_market:decide/3)
+%%   doc_search, doc_read, doc_create, doc_edit
+%%                     its own documents, kept whole with their versions
+%%                     (eagent_docs); an edit waits for its owner when it
+%%                     has one (eagent_approvals, kind document)
 %%   remember          a short note into its own documentation, found by
 %%                     knowledge_base_retrieval from then on; on the timeline
 %%                     too, so the owner sees what it noted
@@ -95,7 +99,36 @@ schemas() ->
         <<"Note something worth knowing next time in your own documentation: a finding, what fixed a problem, a "
           "fact about your device. Found by knowledge_base_retrieval from then on; your owner sees it on your "
           "timeline. One clear paragraph; not values that change.">>,
-        #{<<"title">> => Str, <<"note">> => Str}, [<<"note">>])}.
+        #{<<"title">> => Str, <<"note">> => Str}, [<<"note">>]),
+      doc_search => S(<<"doc_search">>,
+        <<"Find documents in your own documentation (kept whole, with versions) by their words and meaning: each "
+          "result is one document, with its id, title, the best passage and its section. With no query, lists them. "
+          "Then read one with doc_read.">>,
+        #{<<"query">> => Str, <<"tag">> => Str, <<"max_results">> => Int}, []),
+      doc_read => S(<<"doc_read">>,
+        <<"Read one of your documents by id: its text (or one section of it, by heading), its version and its "
+          "sections. Long texts come in parts: read on with offset.">>,
+        #{<<"id">> => Str, <<"section">> => Str#{<<"description">> => <<"a heading, to read only that section">>},
+          <<"version">> => Int#{<<"description">> => <<"an earlier version (default the current one)">>},
+          <<"offset">> => Int#{<<"description">> => <<"the character to start from, for long texts">>}},
+        [<<"id">>]),
+      doc_create => S(<<"doc_create">>,
+        <<"Write a new document in your own documentation (Markdown): a procedure, a report, a summary of findings. "
+          "Found by doc_search and knowledge_base_retrieval from then on; your owner sees it on your timeline. To "
+          "change an existing one use doc_edit.">>,
+        #{<<"title">> => Str, <<"text">> => Str, <<"tags">> => #{<<"type">> => <<"array">>, <<"items">> => Str}},
+        [<<"title">>, <<"text">>]),
+      doc_edit => S(<<"doc_edit">>,
+        <<"Change one of your documents (read it with doc_read first). op: section (rewrite the body under a "
+          "heading), find_replace (a passage exactly as written, once), append (at the end, or under a heading), "
+          "replace (the whole text). With an owner, the edit waits for their approval; otherwise it is made now. "
+          "Every version is kept.">>,
+        #{<<"id">> => Str,
+          <<"op">> => #{<<"type">> => <<"string">>, <<"enum">> => [<<"section">>, <<"find_replace">>, <<"append">>, <<"replace">>]},
+          <<"section">> => Str, <<"find">> => Str, <<"replace">> => Str, <<"text">> => Str,
+          <<"all">> => #{<<"type">> => <<"boolean">>},
+          <<"note">> => Str#{<<"description">> => <<"why: one line, kept with the version">>}},
+        [<<"id">>, <<"op">>])}.
 
 tool(Name, Args) ->
     case get(eagent_agent_id) of
@@ -246,7 +279,96 @@ run(remember, A, Id, P) ->
             {ok, #{<<"noted">> => DocId, <<"domain">> => Domain}};
         Err ->
             {error, iolist_to_binary(io_lib:format("remember: the note could not be stored (~0p)", [Err]))}
+    end;
+run(doc_search, A, Id, P) ->
+    Domain = maps:get(<<"docs_domain">>, P, Id),
+    K = clamp(maps:get(<<"max_results">>, A, 5), 1, 20),
+    Opts = maps:from_list([{tag, T} || T <- [maps:get(<<"tag">>, A, undefined)], is_binary(T), T =/= <<>>]),
+    case maps:get(<<"query">>, A, <<>>) of
+        Q when is_binary(Q), Q =/= <<>> ->
+            {ok, #{<<"domain">> => Domain, <<"results">> => eagent_docs:search(Domain, Q, Opts#{k => K})}};
+        _ ->
+            Docs = lists:sublist(eagent_docs:list(Domain, Opts), 50),
+            {ok, #{<<"domain">> => Domain,
+                   <<"documents">> => [maps:with([<<"id">>, <<"title">>, <<"tags">>, <<"version">>, <<"updated_at">>], D)
+                                       || D <- Docs]}}
+    end;
+run(doc_read, A, Id, P) ->
+    Domain = maps:get(<<"docs_domain">>, P, Id),
+    DocId = text(<<"id">>, A, 128),
+    Got = case maps:get(<<"version">>, A, undefined) of
+        V when is_integer(V), V > 0 -> eagent_docs:get(Domain, DocId, V);
+        _ -> eagent_docs:get(Domain, DocId)
+    end,
+    case Got of
+        {ok, #{<<"text">> := T} = D} ->
+            case maps:get(<<"section">>, A, <<>>) of
+                S when is_binary(S), S =/= <<>> ->
+                    case eagent_doc_edit:section(T, S) of
+                        {ok, Sec} -> {ok, doc_view(D, Sec, 0)};
+                        {error, Why} -> {error, Why}
+                    end;
+                _ -> {ok, doc_view(D, T, max(0, maps:get(<<"offset">>, A, 0)))}
+            end;
+        {error, not_found} -> {error, <<"no document ", DocId/binary, " in your documentation: doc_search lists them">>};
+        {error, no_such_version} -> {error, <<"that version is not kept">>}
+    end;
+run(doc_create, A, Id, P) ->
+    Domain = maps:get(<<"docs_domain">>, P, Id),
+    Doc = #{title => text(<<"title">>, A, 300), text => text(<<"text">>, A, 200_000),
+            tags => [T || T <- maybe_list(maps:get(<<"tags">>, A, [])), is_binary(T)]},
+    case eagent_docs:create(Domain, Doc, <<"agent:", Id/binary>>) of
+        {ok, #{<<"id">> := DocId, <<"version">> := V}} -> {ok, #{<<"created">> => DocId, <<"version">> => V}};
+        {error, Why} -> {error, iolist_to_binary(io_lib:format("doc_create: ~0p", [Why]))}
+    end;
+run(doc_edit, A, Id, P) ->
+    Domain = maps:get(<<"docs_domain">>, P, Id),
+    DocId = text(<<"id">>, A, 128),
+    Edit = maps:from_list([{K, V} || K <- [<<"op">>, <<"section">>, <<"find">>, <<"replace">>, <<"text">>, <<"all">>],
+                                     V <- [maps:get(K, A, undefined)], V =/= undefined]),
+    Note = case maps:get(<<"note">>, A, null) of N when is_binary(N) -> N; _ -> null end,
+    case eagent_docs:get(Domain, DocId) of
+        {error, not_found} -> {error, <<"no document ", DocId/binary, " in your documentation: doc_search lists them">>};
+        {ok, #{<<"text">> := T, <<"version">> := V, <<"title">> := Title}} ->
+            AtomEdit = maps:from_list([{binary_to_existing_atom(K), X} || {K, X} <- maps:to_list(Edit)]),
+            %% tried on the current text first: a bad edit is said now, not after the owner approved it
+            case eagent_doc_edit:edit(T, AtomEdit) of
+                {error, Why} -> {error, Why};
+                {ok, T} -> {ok, #{<<"unchanged">> => true, <<"note">> => <<"the edit changes nothing">>}};
+                {ok, _} ->
+                    By = <<"agent:", Id/binary>>,
+                    case eagent_approvals:policy(P) of
+                        #{writes := true} ->
+                            Action = #{<<"domain">> => Domain, <<"id">> => DocId, <<"edit">> => Edit,
+                                       <<"base_version">> => V, <<"by">> => By, <<"note">> => Note},
+                            Summary = iolist_to_binary(["edit \"", Title, "\": ", eagent_doc_edit:describe(AtomEdit),
+                                                        [[" (", Note, ")"] || is_binary(Note)]]),
+                            case eagent_approvals:request(#{instance => Id, kind => document, action => Action,
+                                                            summary => Summary}) of
+                                {ok, #{id := ApprId}} ->
+                                    {ok, #{<<"status">> => <<"awaiting_approval">>, <<"approval">> => ApprId,
+                                           <<"note">> => <<"your owner decides; nothing is changed until then">>}};
+                                {error, Why} -> {error, iolist_to_binary(io_lib:format("doc_edit: ~0p", [Why]))}
+                            end;
+                        _ ->
+                            case eagent_docs:update(Domain, DocId, AtomEdit, #{base_version => V, by => By, note => Note}) of
+                                {ok, #{<<"version">> := V1}} -> {ok, #{<<"edited">> => DocId, <<"version">> => V1}};
+                                {error, Why} -> {error, iolist_to_binary(io_lib:format("doc_edit: ~0p", [Why]))}
+                            end
+                    end
+            end
     end.
+
+-define(READ_CHARS, 12_000).
+
+doc_view(D, Text, Offset) ->
+    Len = string:length(Text),
+    Part = string:slice(Text, Offset, ?READ_CHARS),
+    More = Offset + ?READ_CHARS < Len,
+    maps:merge(maps:with([<<"id">>, <<"title">>, <<"version">>, <<"tags">>, <<"updated_at">>, <<"updated_by">>], D),
+               #{<<"text">> => Part, <<"characters">> => Len,
+                 <<"sections">> => [H || #{heading := H} <- eagent_doc_edit:sections(maps:get(<<"text">>, D))],
+                 <<"more">> => case More of true -> #{<<"offset">> => Offset + ?READ_CHARS}; false -> false end}).
 
 alert_view(X) ->
     maps:filter(fun(_, V) -> V =/= undefined end,

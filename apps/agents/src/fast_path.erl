@@ -267,6 +267,38 @@ learn(ProfileId, Message, Reply, ToolCalls, TraceId) ->
     R.
 
 learn1(ProfileId, Message, Reply, ToolCalls, TraceId) ->
+    case claims_action_not_taken(Reply, ToolCalls) of
+        true -> {skipped, claims_action_not_taken};
+        false -> learn1a(ProfileId, Message, Reply, ToolCalls, TraceId)
+    end.
+
+%% An answer that reports an action this run did not take: it cites an approval
+%% request none of its tool results produced, or says a change waits for
+%% approval although the run made no write. The model took it from the
+%% conversation (an earlier request's command); replaying it would keep
+%% reporting a command that was never sent (satellite-swarm-eagents,
+%% 2026-12-06: a satellite's agent answered 36 times "the burn is pending
+%% approval appr_..." of a request decided long before, and those runs, whose
+%% metrics stayed in range, were learned).
+claims_action_not_taken(Reply, ToolCalls) when is_binary(Reply) ->
+    Seen = term_to_binary(ToolCalls),
+    Ids = case re:run(Reply, <<"appr_[0-9a-f]{6,}">>, [global, {capture, all, binary}]) of
+        {match, M} -> [I || [I] <- M];
+        nomatch -> []
+    end,
+    Unknown = [I || I <- Ids, binary:match(Seen, I) =:= nomatch],
+    Claims = re:run(Reply, <<"(?i)pending (?:the )?(?:operator'?s? |owner'?s? )?approval|waits? for (?:the |your )?(?:operator|owner)">>) =/= nomatch,
+    Unknown =/= [] orelse (Claims andalso not wrote(ToolCalls));
+claims_action_not_taken(_, _) -> false.
+
+wrote(ToolCalls) ->
+    lists:any(fun(C) ->
+                  B = term_to_binary(C),
+                  binary:match(B, <<"device_api">>) =/= nomatch andalso
+                      binary:match(B, [<<"POST">>, <<"PUT">>, <<"PATCH">>, <<"DELETE">>]) =/= nomatch
+              end, ToolCalls).
+
+learn1a(ProfileId, Message, Reply, ToolCalls, TraceId) ->
     case classify(ToolCalls) of
         {skip, Why} -> {skipped, Why};
         {answer, _} = A when is_binary(Reply) ->

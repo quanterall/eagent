@@ -1,0 +1,225 @@
+#!/usr/bin/env escript
+%% -*- erlang -*-
+%%! +sbtu +A1
+%% eagent-signer: the wallet an eagent instance buys through, on a test
+%% network: it holds a test key (eagent holds none) and signs EIP-3009
+%% transfers (and x402 upto's Permit2 transfers, counted at their most; MPP
+%% session vouchers, which spend only a deposit it signed) for
+%% commerce_signer_http (POST /typed_data), within its own
+%% limits, whatever eagent asks. On 127.0.0.1 only.
+%%
+%%   eagent-signer --key FILE [--port 8403] [--max-per-payment N] [--max-per-day N]
+%%                 [--payee ADDR]... [--token-env NAME]
+%%                 [--avera-key FILE [--avera-max-per-payment N] [--avera-max-per-day N]]
+%%   eagent-signer new-avera-key FILE
+%%
+%% AVERa (the Averato Agent Ring, commerce_avera): with --avera-key, it also signs an
+%% Averato authorization (POST /authorization) for its ak_ account, on the test city only,
+%% asset AVERa, within its own AVERa limits (millionths; defaults 1000000 a payment,
+%% 5000000 a day) and the payees, read from the authorization itself. Its key is an
+%% ed25519 seed, hex, made by new-avera-key; its account is printed at the start.
+%%
+%% N: USDC atomic units (defaults: 1000000 = 1 USDC a payment, 5000000 a day).
+%% --payee: only these payees (default any). --token-env: the Bearer token
+%% callers must send, read from that environment variable. Refused, always:
+%% another account, a network that is not a test network, a token other than
+%% the test USDC, an amount above a limit. Make the key with
+%% tools/commerce/x402-live new-key FILE. In the profile:
+%%   "buy": {"signer": {"url": "http://127.0.0.1:8403", "token_env": "NAME"}, "account": "<its address>", ...}
+-mode(compile).
+
+-define(TEST_USDC, [{84532, <<"0x036cbd53842c5426634e7929541ec2318f3dcf7e">>}]).
+-define(PERMIT2, <<"0x000000000022d473030f116ddee9f6b43ac78ba3">>).
+-define(UPTO_PROXY, <<"0x4020a4f3b7b90cca423b9fabcc0ce57c6c240002">>).
+
+main(["new-avera-key", File]) ->
+    Here = filename:dirname(filename:absname(escript:script_name())),
+    Root = filename:dirname(filename:dirname(Here)),
+    [code:add_patha(D) || D <- filelib:wildcard(filename:join(Root, "_build/default/lib/*/ebin"))],
+    Seed = crypto:strong_rand_bytes(32),
+    ok = file:write_file(File, [binary:encode_hex(Seed, lowercase), "\n"]),
+    ok = file:change_mode(File, 8#600),
+    io:format("~s~n", [commerce_avera:account_id(commerce_avera:public_key(Seed))]);
+main(Args) ->
+    Here = filename:dirname(filename:absname(escript:script_name())),
+    Root = filename:dirname(filename:dirname(Here)),
+    [code:add_patha(D) || D <- filelib:wildcard(filename:join(Root, "_build/default/lib/*/ebin"))],
+    {ok, wallet, Bin} = compile:file(filename:join(Here, "wallet.erl"), [binary, report]),
+    {module, wallet} = code:load_binary(wallet, "wallet.erl", Bin),
+    O = opts(Args, #{port => 8403, max_payment => 1_000_000, max_day => 5_000_000, payees => [],
+                     avera_max_payment => 1_000_000, avera_max_day => 5_000_000}),
+    Avera = case maps:find(avera_key, O) of
+        {ok, AF} ->
+            {ok, Hex} = file:read_file(AF),
+            Seed = binary:decode_hex(string:trim(Hex)),
+            32 = byte_size(Seed),
+            #{seed => Seed, account => commerce_avera:account_id(commerce_avera:public_key(Seed))};
+        error -> none
+    end,
+    {ok, Priv} = case maps:find(key, O) of
+        {ok, F} -> wallet:load_key(F);
+        error -> io:format(standard_error, "--key FILE is needed (x402-live new-key FILE makes one)~n", []), halt(2)
+    end,
+    Token = case maps:find(token_env, O) of
+        {ok, E} -> case os:getenv(E) of false -> io:format(standard_error, "~s is not set~n", [E]), halt(2); T -> list_to_binary(T) end;
+        error -> none
+    end,
+    Me = wallet:address(Priv),
+    {ok, L} = gen_tcp:listen(maps:get(port, O), [binary, {ip, {127, 0, 0, 1}}, {packet, http_bin}, {active, false},
+                                                 {reuseaddr, true}]),
+    io:format("eagent-signer: ~s on 127.0.0.1:~b (at most ~b a payment, ~b a day)~n",
+              [Me, maps:get(port, O), maps:get(max_payment, O), maps:get(max_day, O)]),
+    case Avera of
+        none -> ok;
+        #{account := AAcc} -> io:format("eagent-signer: AVERa account ~s (at most ~b a payment, ~b a day)~n",
+                                        [AAcc, maps:get(avera_max_payment, O), maps:get(avera_max_day, O)])
+    end,
+    State = O#{priv => Priv, me => Me, token => Token, spent => #{}, avera => Avera},
+    loop(L, State).
+
+loop(L, S) ->
+    {ok, Sock} = gen_tcp:accept(L),
+    S1 = try serve(Sock, S) catch _:_ -> reply(Sock, 400, #{<<"error">> => <<"bad request">>}), S end,
+    gen_tcp:close(Sock),
+    loop(L, S1).
+
+serve(Sock, S) ->
+    {ok, {http_request, Method, {abs_path, Path}, _}} = gen_tcp:recv(Sock, 0, 10_000),
+    Headers = headers(Sock, #{}),
+    Body = case maps:get(<<"content-length">>, Headers, <<"0">>) of
+        <<"0">> -> <<>>;
+        N -> ok = inet:setopts(Sock, [{packet, raw}]), {ok, B} = gen_tcp:recv(Sock, binary_to_integer(N), 10_000), B
+    end,
+    Authorized = case maps:get(token, S) of
+        none -> true;
+        T -> maps:get(<<"authorization">>, Headers, <<>>) =:= <<"Bearer ", T/binary>>
+    end,
+    {Status, Out, S1} = case {Authorized, Method, Path} of
+        {false, _, _} -> {401, #{<<"error">> => <<"unauthorized">>}, S};
+        {true, 'GET', <<"/accounts">>} ->
+            {200, #{<<"accounts">> => [maps:get(me, S) | [maps:get(account, A) || A <- [maps:get(avera, S)], A =/= none]]}, S};
+        {true, 'POST', <<"/authorization">>} -> authorize(json:decode(Body), S);
+        {true, 'POST', <<"/typed_data">>} -> sign(json:decode(Body), S);
+        {true, 'POST', <<"/payment_token">>} -> {400, #{<<"error">> => <<"not a credential provider: stablecoin transfers only">>}, S};
+        _ -> {404, #{<<"error">> => <<"not found">>}, S}
+    end,
+    reply(Sock, Status, Out),
+    S1.
+
+%% a payment channel's voucher (MPP session): it moves only what this account
+%% deposited, and the deposit was signed within the limits; on a test chain only
+sign(#{<<"account">> := Acc, <<"typed_data">> := #{<<"primaryType">> := <<"Voucher">>,
+                                                   <<"domain">> := #{<<"name">> := <<"EVM Payment Channel">>, <<"chainId">> := Chain}} = TD},
+     #{me := Me} = S) ->
+    case string:lowercase(Acc) =:= Me andalso lists:keymember(Chain, 1, ?TEST_USDC) of
+        true ->
+            io:format("signed: a voucher for ~s~n", [maps:get(<<"cumulativeAmount">>, maps:get(<<"message">>, TD))]),
+            {200, #{<<"signature">> => wallet:sign_typed_data(maps:get(priv, S), TD)}, S};
+        false -> {403, #{<<"error">> => <<"not this signer's account, or not a test network">>}, S}
+    end;
+%% one transfer, within every rule, or a refusal saying which
+sign(#{<<"account">> := Acc, <<"typed_data">> := #{<<"domain">> := D, <<"message">> := M} = TD}, #{me := Me} = S) ->
+    %% what it moves: an EIP-3009 transfer, or x402 upto's Permit2 transfer (its most counts)
+    {Value, Chain, Asset, To, From, Kind} = case maps:get(<<"primaryType">>, TD, null) of
+        <<"PermitWitnessTransferFrom">> ->
+            #{<<"permitted">> := #{<<"token">> := Tok, <<"amount">> := Max}, <<"witness">> := Wit} = M,
+            Ok = string:lowercase(maps:get(<<"verifyingContract">>, D)) =:= ?PERMIT2
+                 andalso string:lowercase(maps:get(<<"spender">>, M)) =:= ?UPTO_PROXY,
+            {binary_to_integer(Max), maps:get(<<"chainId">>, D), string:lowercase(Tok), string:lowercase(maps:get(<<"to">>, Wit)),
+             Me, case Ok of true -> ok; false -> <<"only x402's upto proxy through the canonical Permit2">> end};
+        _ ->
+            {binary_to_integer(maps:get(<<"value">>, M)), maps:get(<<"chainId">>, D),
+             string:lowercase(maps:get(<<"verifyingContract">>, D)), string:lowercase(maps:get(<<"to">>, M)),
+             string:lowercase(maps:get(<<"from">>, M)), ok}
+    end,
+    Day = calendar:date_to_gregorian_days(date()),
+    Spent = maps:get(Day, maps:get(spent, S), 0),
+    %% addresses compared in lowercase (EIP-55's capitals are a checksum only)
+    Why = case {string:lowercase(Acc) =:= Me andalso From =:= Me, Kind} of
+        {true, ok} -> ok;
+        {true, K} -> K;
+        {false, _} -> <<"not this signer's account">>
+    end,
+    Refusal = case Why of
+        ok ->
+            case {lists:member({Chain, Asset}, ?TEST_USDC), Value =< maps:get(max_payment, S),
+                  Spent + Value =< maps:get(max_day, S),
+                  maps:get(payees, S) =:= [] orelse lists:member(To, maps:get(payees, S))} of
+                {false, _, _, _} -> <<"only the test USDC on a test network">>;
+                {_, false, _, _} -> <<"above the limit a payment">>;
+                {_, _, false, _} -> <<"above the limit a day">>;
+                {_, _, _, false} -> <<"not a listed payee">>;
+                _ -> ok
+            end;
+        W -> W
+    end,
+    case Refusal of
+        ok ->
+            Sig = wallet:sign_typed_data(maps:get(priv, S), TD),
+            io:format("signed: ~b to ~s (today ~b)~n", [Value, To, Spent + Value]),
+            {200, #{<<"signature">> => Sig}, S#{spent := (maps:get(spent, S))#{Day => Spent + Value}}};
+        R ->
+            io:format("refused: ~s (~b to ~s)~n", [R, Value, To]),
+            {403, #{<<"error">> => R}, S}
+    end;
+sign(_, S) -> {400, #{<<"error">> => <<"{account, typed_data} is needed">>}, S}.
+
+%% an Averato authorization (commerce_avera): this account's, on the test city, in AVERa,
+%% within the AVERa limits and payees; refused otherwise, saying which
+authorize(_, #{avera := none} = S) -> {403, #{<<"error">> => <<"no AVERa key here (--avera-key)">>}, S};
+authorize(#{<<"account">> := Acc, <<"authorization">> := #{<<"from">> := From, <<"to">> := To, <<"amount">> := A,
+                                                           <<"asset">> := Asset, <<"network">> := Net} = Auth},
+          #{avera := #{account := Me, seed := Seed}} = S) ->
+    Value = binary_to_integer(A),
+    Day = {avera, calendar:date_to_gregorian_days(date())},
+    Spent = maps:get(Day, maps:get(spent, S), 0),
+    Refusal = if
+        Acc =/= Me orelse From =/= Me -> <<"not this signer's account">>;
+        Net =/= <<"averato:test-city">> -> <<"only the Averato test city">>;
+        Asset =/= <<"AVERa">> -> <<"only AVERa">>;
+        Value =< 0 -> <<"not a positive amount">>;
+        Value > map_get(avera_max_payment, S) -> <<"above the limit a payment">>;
+        Spent + Value > map_get(avera_max_day, S) -> <<"above the limit a day">>;
+        true -> case maps:get(payees, S) =:= [] orelse lists:member(string:lowercase(To), maps:get(payees, S)) of
+                    true -> ok;
+                    false -> <<"not a listed payee">>
+                end
+    end,
+    case {Refusal, commerce_avera:sign(Auth, Seed)} of
+        {ok, {error, Why}} ->
+            io:format("refused: not signable (~0p)~n", [Why]),
+            {400, #{<<"error">> => <<"not signable: a field the Averato contract would refuse or build differently, or one missing or unknown">>}, S};
+        {ok, {ok, Sig}} ->
+            io:format("signed: ~b AVERa to ~s (today ~b)~n", [Value, To, Spent + Value]),
+            {200, #{<<"signature">> => Sig}, S#{spent := (maps:get(spent, S))#{Day => Spent + Value}}};
+        {R, _} ->
+            io:format("refused: ~s (~b AVERa to ~s)~n", [R, Value, To]),
+            {403, #{<<"error">> => R}, S}
+    end;
+authorize(_, S) -> {400, #{<<"error">> => <<"{account, authorization} is needed">>}, S}.
+
+headers(Sock, Acc) ->
+    case gen_tcp:recv(Sock, 0, 10_000) of
+        {ok, {http_header, _, Name, _, V}} -> headers(Sock, Acc#{string:lowercase(hname(Name)) => V});
+        {ok, http_eoh} -> Acc
+    end.
+
+hname(A) when is_atom(A) -> atom_to_binary(A);
+hname(B) -> B.
+
+reply(Sock, Status, Body) ->
+    B = iolist_to_binary(json:encode(Body)),
+    gen_tcp:send(Sock, [<<"HTTP/1.1 ">>, integer_to_binary(Status), <<" X\r\ncontent-type: application/json\r\ncontent-length: ">>,
+                        integer_to_binary(byte_size(B)), <<"\r\nconnection: close\r\n\r\n">>, B]).
+
+opts(["--key", F | T], O) -> opts(T, O#{key => F});
+opts(["--port", P | T], O) -> opts(T, O#{port => list_to_integer(P)});
+opts(["--max-per-payment", N | T], O) -> opts(T, O#{max_payment => list_to_integer(N)});
+opts(["--max-per-day", N | T], O) -> opts(T, O#{max_day => list_to_integer(N)});
+opts(["--payee", A | T], O) -> opts(T, O#{payees => [string:lowercase(list_to_binary(A)) | maps:get(payees, O)]});
+opts(["--token-env", E | T], O) -> opts(T, O#{token_env => E});
+opts(["--avera-key", F | T], O) -> opts(T, O#{avera_key => F});
+opts(["--avera-max-per-payment", N | T], O) -> opts(T, O#{avera_max_payment => list_to_integer(N)});
+opts(["--avera-max-per-day", N | T], O) -> opts(T, O#{avera_max_day => list_to_integer(N)});
+opts([], O) -> O;
+opts([X | _], _) -> io:format(standard_error, "unknown option ~s~n", [X]), halt(2).

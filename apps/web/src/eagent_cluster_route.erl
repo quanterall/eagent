@@ -115,6 +115,7 @@ target(Method, Req) ->
           when D =/= <<"index">>, D =/= <<"ingest">>, D =/= <<"search">>, D =/= <<"domains">> -> domain(D);
         [<<"api">>, <<"eagents">>, <<"monitor">>, Id, <<"check">>] -> instance(Method, Id, [check], Req);
         [<<"a2a">>, Id | _] -> instance(Method, Id, [a2a], Req);
+        [<<"commerce">>, Id | _] -> instance(Method, Id, [commerce], Req);
         [<<"averato-agent">>, <<"v1">>, <<"agents">>, Id | _] -> instance(Method, Id, [averato], Req);
         [<<"api">>, <<"eagents">>, <<"runs">>] ->
             case proplists:get_value(<<"instance">>, cowboy_req:parse_qs(Req)) of

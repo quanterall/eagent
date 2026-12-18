@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commerce · eagent</title>
+<link rel="stylesheet" href="/eagents/fvllmp-dashboard.css">
+<link rel="stylesheet" href="/eagents/eagents.css">
+<style>
+  .fvd .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fvd .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .fvd .actions input { width: 9em; }
+  .fvd input.num { width: 7em; }
+  .fvd .decide { border-left: 3px solid var(--warn); }
+  .fvd .card > p.muted { margin: 0 0 10px; }
+  .fvd .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .fvd .chart h3 { margin: 0 0 6px; font-size: 0.9em; font-weight: 600; color: var(--text); }
+  .fvd .chart svg { width: 100%; height: auto; display: block; }
+  .fvd .chart .tick { fill: var(--text-dim); font-size: 10px; font-family: var(--mono); }
+  .fvd .chart .grid { stroke: var(--border); stroke-width: 1; }
+  .fvd .chart .bar { fill: #4a8fd9; }
+  .fvd .chart .hit:hover + .bar, .fvd .chart .bar.on { fill: #6aa5e3; }
+  .fvd .export { margin-bottom: 10px; font-size: 0.9em; }
+  .fvd .export label { color: var(--text-dim); }
+  .fvd .export input[type=date] { color-scheme: dark; width: auto; }
+  .fvd .export a.button { padding: 3px 10px; border: 1px solid var(--border-lt); border-radius: 4px; text-decoration: none; }
+  .fvd .tip { position: fixed; pointer-events: none; background: var(--code-bg); border: 1px solid var(--border-lt); color: var(--text);
+              padding: 4px 8px; border-radius: 4px; font-size: 0.82em; font-family: var(--mono); white-space: nowrap; z-index: 10; }
+</style>
+</head>
+<body class="fvd">
+<div class="container">
+  <nav class="topnav"><a href="/eagents">Dashboard</a><a href="/eagents/instances.html">Instances</a><a href="/eagents/commerce.html" aria-current="page">Commerce</a><a class="operator-only" href="/examples">Examples</a><a class="operator-only" href="/sandbox">Sandbox</a><a class="operator-only" href="/ncm">NCM</a><a class="operator-only" href="/eagents/edit.html">New instance</a></nav>
+  <header>
+    <h1>Commerce <span class="dim" id="count"></span></h1>
+    <p class="subtitle">What the instances sell and buy (x402, MPP, ACP, UCP): sales, purchases and what waits for a person. Test networks only.</p>
+  </header>
+
+  <div class="filters" role="group" aria-label="Filters">
+    <label class="instance-pick">Instance <select id="instance"><option value="">All instances</option></select></label>
+    <span class="updated mono" id="updated"></span>
+  </div>
+  <p class="error" id="error" hidden></p>
+
+  <section class="kpis" id="kpis" aria-label="Headline figures"></section>
+
+  <div class="tabs" role="tablist">
+    <button class="tab-button" data-tab="overview">Overview</button>
+    <button class="tab-button" data-tab="decide">Needs a decision <span id="decide-count"></span></button>
+    <button class="tab-button" data-tab="purchases">Purchases <span id="approve-count"></span></button>
+    <button class="tab-button" data-tab="sales">Sales</button>
+    <button class="tab-button" data-tab="catalog">Catalog</button>
+  </div>
+
+  <div class="tab-content" id="tab-overview">
+    <div class="charts" id="c-charts"></div>
+    <section class="card"><div class="table-wrap" id="c-overview"></div></section>
+  </div>
+  <div class="tab-content" id="tab-decide">
+    <section class="card decide">
+      <p class="muted">A payment whose answer was lost may have gone through. Look the payer up on the chain
+        (<a href="https://sepolia.basescan.org" rel="noopener" target="_blank">BaseScan</a> for Base Sepolia), then decide.
+        Never by trying again.</p>
+      <div class="table-wrap" id="c-decide"></div>
+    </section>
+  </div>
+  <div class="tab-content" id="tab-purchases">
+    <section class="card">
+      <div class="actions export"><span class="muted">Export as CSV</span>
+        <label>from <input type="date" id="purchases-from"></label><label>to <input type="date" id="purchases-to"></label>
+        <a class="button" id="purchases-csv" href="/api/v1/commerce/purchases.csv" download>purchases.csv</a></div>
+      <div class="table-wrap" id="c-purchases"></div>
+    </section>
+  </div>
+  <div class="tab-content" id="tab-sales">
+    <section class="card">
+      <div class="actions export"><span class="muted">Export as CSV</span>
+        <label>from <input type="date" id="sales-from"></label><label>to <input type="date" id="sales-to"></label>
+        <a class="button" id="sales-csv" href="/api/v1/commerce/sales.csv" download>sales.csv</a></div>
+      <div class="table-wrap" id="c-sales"></div>
+    </section>
+  </div>
+  <div class="tab-content" id="tab-catalog">
+    <section class="card">
+      <p class="muted">A change here is made at once: you are the person deciding. An instance's own changes (its commerce_sell tool) wait for its owner.</p>
+      <div class="table-wrap" id="c-catalog"></div>
+    </section>
+  </div>
+</div>
+<script src="/eagents/common.js"></script>
+<script src="/eagents/commerce.js"></script>
+</body>
+</html>

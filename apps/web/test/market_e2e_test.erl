@@ -41,7 +41,11 @@
 -define(I, <<"e2e-buyer">>).
 -define(V1, <<"9ec14806151afae3aa51a8861ca4788cfe39727d32c22fab8d1f92f30daae3eb">>).
 
-built() ->
+%% averato_pq (the Averato team's library) is not part of eagent (2026-12-17): its tests run only where it is
+%% installed, the module as well as its built files; files left from an old build are not enough.
+built() -> code:which(averato_pq) =/= non_existing andalso built_files().
+
+built_files() ->
     P = code:priv_dir(agents),
     lists:all(fun(F) -> filelib:is_regular(filename:join(P, F)) end, ["averato-pq-keyd", "libaverato_pq_nif.so"]).
 
@@ -54,7 +58,7 @@ market_e2e_test_() ->
                  {"the test's Ledger encodes exactly as the Averato team's vectors", fun ledger_matches_vectors/1},
                  {"a purchase, end to end: offer, buy, accept, open, pay, held, release", fun purchase/1},
                  {"refused on the way: another amount, a step not asked, no balance then pay again", fun refusals/1},
-                 {"bought through a relay: the fee in the purchase, Some(relay) in the open", fun relayed/1},
+                 {"bought through a relay (formats v0.3: paid in introductions): fee 0, Some(relay) in the open, held on the price alone", fun relayed/1},
                  {"a dispute, then settle asked by itself after the dispute's deadline", fun disputed/1},
                  {"no one releases: settle asked by itself after the time lock", fun settled/1},
                  {"the agent sells: its offer, a buyer's purchase countersigned, the escrow as seller", fun sells/1}]] end}
@@ -244,7 +248,7 @@ signed_ok(#{account := Acc}, #{<<"frames">> := [#{<<"type">> := <<"market.signed
 offer({Sid, Pub, Priv}, Title, Price, Lock) ->
     Terms = #{<<"title">> => Title, <<"description">> => <<"test">>, <<"category">> => <<"food">>,
               <<"charter_categories">> => [], <<"price">> => Price, <<"quantity">> => 10, <<"delivery">> => <<"pick-up">>,
-              <<"relay_fee_max">> => #{<<"kind">> => <<"bp">>, <<"value">> => <<"800">>},
+              <<"relay_contacts_max">> => 8,
               <<"seller_account">> => <<"ak_23RoEkc1EudU4wyscXJ2s1v3ZT23REjAxpSruUkQvBEmz9LBm8">>, <<"lock_hours">> => Lock},
     {ok, I} = eagent_membership:item(<<"fvllmp-market-offer">>, [Sid, binary:encode_hex(crypto:strong_rand_bytes(8), lowercase),
                                      eagent_jcs:sha256_hex(Terms), ts(-60), ts(86400)], Priv, Pub, Terms),
@@ -357,7 +361,7 @@ relayed(W) ->
     O = offer(Seller, <<"Honey">>, <<"4000000">>, 336),
     OSha = sha(maps:get(<<"statement">>, O)),
     RelayAcc = <<"ak_pzM3irqC1RTDuggLBK1LzGNbmsg4SbX8VE5FYdxCkC8ZDGbcb">>,
-    F = [Sid, Rid, OSha, <<"bp">>, <<"500">>, ts(86400), RelayAcc],
+    F = [Sid, Rid, OSha, <<"contacts">>, <<"5">>, ts(86400), RelayAcc],
     {ok, RA} = eagent_membership:item(<<"fvllmp-market-relay">>, F, SPriv, SPub),
     {ok, RB} = eagent_membership:item(<<"fvllmp-market-relay">>, F, RPriv, RPub),
     _ = phone(W, #{<<"type">> => <<"market.offer">>, <<"offer">> => O, <<"relay">> => [RA, RB], <<"from_name">> => <<"Relay">>,
@@ -365,8 +369,8 @@ relayed(W) ->
     #{<<"item">> := P} = wait_frame(W, fun(#{<<"type">> := <<"market.purchase">>, <<"offer_sha256">> := S}) -> S =:= OSha;
                                           (_) -> false end, 50),
     [_ | Fields] = binary:split(maps:get(<<"statement">>, P), <<"|">>, [global]),
-    %% the relay's 5 % of 4 AVER, in the purchase; the relay contract's hash named
-    [_, _, OSha, RelaySha, <<"1">>, <<"4000000">>, <<"200000">>, _, _, _, Ref] = Fields,
+    %% the relay is paid in introductions, so the purchase's fee is 0; the relay contract's hash named
+    [_, _, OSha, RelaySha, <<"1">>, <<"4000000">>, <<"0">>, _, _, _, Ref] = Fields,
     ?assertEqual(sha(maps:get(<<"statement">>, RA)), RelaySha),
     {ok, Counter} = eagent_membership:item(<<"fvllmp-market-purchase">>, Fields, SPriv, SPub),
     _ = phone(W, #{<<"type">> => <<"market.answer">>, <<"ref">> => Ref, <<"outcome">> => <<"accepted">>, <<"item">> => Counter}),
@@ -374,20 +378,24 @@ relayed(W) ->
     Seller0 = <<"ak_23RoEkc1EudU4wyscXJ2s1v3ZT23REjAxpSruUkQvBEmz9LBm8">>,
     Lock = integer_to_binary(336 * 3600000),
     %% a Ledger's open without the relay is refused (eagent's record has one); with it, signed
-    NoRelay = tx(W, E, calldata(open, #{ref => Ref, seller => Seller0, relay => none, price => <<"4000000">>, fee => <<"200000">>,
+    NoRelay = tx(W, E, calldata(open, #{ref => Ref, seller => Seller0, relay => none, price => <<"4000000">>, fee => <<"0">>,
                                        lock_ms => Lock}, E)),
     #{<<"frames">> := []} = sign(W, Ref, <<"open">>, NoRelay),
-    Open = tx(W, E, calldata(open, #{ref => Ref, seller => Seller0, relay => RelayAcc, price => <<"4000000">>, fee => <<"200000">>,
+    %% an open with any fee is refused (eagent's record says 0); with fee 0, signed
+    WithFee = tx(W, E, calldata(open, #{ref => Ref, seller => Seller0, relay => RelayAcc, price => <<"4000000">>, fee => <<"200000">>,
+                                       lock_ms => Lock}, E)),
+    #{<<"frames">> := []} = sign(W, Ref, <<"open">>, WithFee),
+    Open = tx(W, E, calldata(open, #{ref => Ref, seller => Seller0, relay => RelayAcc, price => <<"4000000">>, fee => <<"0">>,
                                     lock_ms => Lock}, E)),
     ok = signed_ok(W, sign(W, Ref, <<"open">>, Open), Open),
-    %% the buyer pays the price (the seller bonds the fee: not the buyer's step)
-    Opened = chain_view(W, Ref, <<"4000000">>, #{<<"state">> => <<"opened">>, <<"paid">> => false, <<"bonded">> => false,
-                                                 <<"relay">> => RelayAcc, <<"fee">> => <<"200000">>, <<"lock_until">> => null}),
+    %% the buyer pays the price; with fee 0 nothing is bonded (bonded at open)
+    Opened = chain_view(W, Ref, <<"4000000">>, #{<<"state">> => <<"opened">>, <<"paid">> => false, <<"bonded">> => true,
+                                                 <<"relay">> => RelayAcc, <<"fee">> => <<"0">>, <<"lock_until">> => null}),
     _ = phone(W, #{<<"type">> => <<"market.deal">>, <<"ref">> => Ref, <<"chain">> => Opened}),
     #{<<"args">> := #{<<"amount">> := <<"4000000">>}} = step_frame(W, Ref, <<"pay">>),
     Pay = tx(W, Tk, calldata(pay, #{ref => Ref, amount => <<"4000000">>}, E)),
     ok = signed_ok(W, sign(W, Ref, <<"pay">>, Pay), Pay),
-    %% paid, the bond not in yet: the buyer has nothing more to do
+    %% paid: the deal is held by the chain; the buyer has nothing more to do
     N0 = length(queued(W)),
     _ = phone(W, #{<<"type">> => <<"market.deal">>, <<"ref">> => Ref, <<"chain">> => Opened#{<<"paid">> => true}}),
     ?assertEqual(N0, length(queued(W))).

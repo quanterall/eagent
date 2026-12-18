@@ -118,12 +118,21 @@ caller(F, Policy, Now) ->
         [{_, Adm, At}] when Now - At =< ?FRESH_S -> Adm;
         _ when Bundle =:= none -> throw(bundle_required);
         _ ->
-            case averato_pq:check_bundle(Bundle, Policy) of
+            case check_bundle(Bundle, Policy) of
                 {ok, Adm} -> ets:insert(?BUNDLES, {Sha, Adm, Now}), Adm;
                 {error, Why} ->
                     logger:notice("[a2a-net] a caller's bundle not admitted: ~s", [Why]),
                     throw({caller_not_admitted, Why})
             end
+    end.
+
+%% The membership verifier is the Averato team's averato_pq, which eagent does not carry
+%% (2026-12-17: no dependency on a library that is not here). Without it, a caller is refused
+%% with a reason, not by a crash.
+check_bundle(Bundle, Policy) ->
+    case code:ensure_loaded(averato_pq) of
+        {module, averato_pq} -> averato_pq:check_bundle(Bundle, Policy);
+        _ -> {error, <<"no membership verifier on this node (averato_pq is not installed)">>}
     end.
 
 %% policy(NowS): this node's verifier policy for callers (privileged).

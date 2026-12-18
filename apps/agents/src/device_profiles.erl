@@ -59,7 +59,7 @@
 -behaviour(gen_server).
 
 -export([start_link/0,
-         put_profile/1, get_profile/1, list_profiles/0, delete_profile/1, delete_instance/1,
+         put_profile/1, get_profile/1, list_profiles/0, delete_profile/1, delete_instance/1, relations_of/1,
          validate/1, build_prompt/1, build_prompt/2, prompt/1,
          start_agent/1, start_agent/2, agent_of/1, overview/1,
          profiles_dir/0, instance_path/1]).
@@ -150,6 +150,14 @@ delete_instance(Id) ->
 -spec prompt(binary()) -> binary() | {error, not_found}.
 prompt(Id) -> gen_server:call(?MODULE, {prompt, Id}).
 list_profiles() -> gen_server:call(?MODULE, list).
+
+%% The profile Id and the profiles on this node related to it (what it depends
+%% on or consults, what depends on it), from the dependents index: #{Id => P}, or
+%% #{} for an unknown Id. What eagent_owners needs for one question, without
+%% fetching every profile (at 20,000 instances each ask_owner fetched all of
+%% them, one call each; satellite-swarm-eagents, 2026-12-06).
+-spec relations_of(binary()) -> #{binary() => map()}.
+relations_of(Id) -> gen_server:call(?MODULE, {relations_of, Id}).
 delete_profile(Id) -> gen_server:call(?MODULE, {delete, Id}).
 
 %% The running agent for a profile, if any.
@@ -271,6 +279,11 @@ validate(Raw) when is_map(Raw) ->
               %% the agent network's agents it may ask (call_agent; eagent_a2a_call)
               {<<"a2a_targets">>, fun a2a_targets/1,
                <<"a list (at most 20) of {name, id: did:fvllmp:<64 hex>, url: http(s)://...}">>},
+              %% selling and buying (eagent_commerce; apps/commerce)
+              {<<"commerce">>, fun eagent_commerce:valid/1,
+               <<"{sell?: {catalog: [{sku, price, name?, currency?, decimals?, stock?}], protocols?, pay_to?, merchant?}, "
+                 "buy?: {signer: {url, token_env?}, account?, sellers: [{name, url, protocol}], "
+                 "limits: {currency: {per_purchase, per_day}}, auto_approve_below?}}">>},
               {<<"output_schema">>, fun(S) -> is_map(S) andalso maps:is_key(<<"type">>, S)
                                               andalso byte_size(jsx:encode(S)) =< 16384 end,
                <<"a JSON schema (an object with a type), at most 16 KB">>}]),
@@ -566,25 +579,35 @@ init([]) ->
     process_flag(trap_exit, true),
     Profiles = load_all(),
     logger:info("[device_profiles] loaded ~p profile(s) from ~s", [map_size(Profiles), profiles_dir()]),
-    {ok, #{profiles => Profiles, agents => #{}, monitors => #{}}}.
+    S = #{profiles => Profiles, agents => #{}, monitors => #{}, dependents => #{}},
+    {ok, maps:fold(fun(_, P, Acc) -> index(P, Acc) end, S, Profiles)}.
 
 handle_call({put, #{<<"id">> := Id} = P}, _From, #{profiles := Ps} = S) ->
     case save(P) of
         ok ->
-            Ps1 = Ps#{Id => P},
             %% its agent and its related owners' agents start again with
             %% current prompts (who depends on whom) when next used
-            Old = case maps:find(Id, Ps) of {ok, OP} -> eagent_owners:related_ids(OP, Ps); error -> [] end,
-            Affected = lists:usort([Id | Old ++ eagent_owners:related_ids(P, Ps1)]),
-            S1 = lists:foldl(fun stop_profile_agent/2, S, Affected),
-            {reply, {ok, P}, S1#{profiles := Ps1}};
+            {Old, S0} = case maps:find(Id, Ps) of
+                {ok, OP} -> {related_ids(OP, S), unindex(OP, S)};
+                error -> {[], S}
+            end,
+            S1 = index(P, S0#{profiles := Ps#{Id => P}}),
+            Affected = lists:usort([Id | Old ++ related_ids(P, S1)]),
+            S2 = lists:foldl(fun stop_profile_agent/2, S1, Affected),
+            eagent_monitor:changed(Id),
+            {reply, {ok, P}, S2};
         Error ->
             {reply, Error, S}
     end;
 handle_call({prompt, Id}, _From, #{profiles := Ps} = S) ->
-    {reply, case maps:find(Id, Ps) of {ok, P} -> build_prompt(P, with_peers(Ps)); error -> {error, not_found} end, S};
+    {reply, case maps:find(Id, Ps) of {ok, P} -> build_prompt(P, with_peers(relations(P, S))); error -> {error, not_found} end, S};
 handle_call({get, Id}, _From, #{profiles := Ps} = S) ->
     {reply, case maps:find(Id, Ps) of {ok, P} -> {ok, P}; error -> {error, not_found} end, S};
+handle_call({relations_of, Id}, _From, #{profiles := Ps} = S) ->
+    {reply, case maps:find(Id, Ps) of
+                {ok, P} -> relations(P, S);
+                error -> #{}
+            end, S};
 handle_call(list, _From, #{profiles := Ps, agents := As} = S) ->
     {reply, [#{<<"id">> => Id, <<"name">> => maps:get(<<"name">>, P), <<"kind">> => maps:get(<<"kind">>, P),
                <<"agent_id">> => case maps:find(Id, As) of {ok, {A, _}} -> A; error -> null end}
@@ -593,10 +616,12 @@ handle_call({delete, Id}, _From, #{profiles := Ps} = S) ->
     case maps:is_key(Id, Ps) of
         false -> {reply, {error, not_found}, S};
         true ->
-            Related = eagent_owners:related_ids(maps:get(Id, Ps), Ps),
+            P = maps:get(Id, Ps),
+            Related = related_ids(P, S),
             S1 = lists:foldl(fun stop_profile_agent/2, S, [Id | Related]),
             _ = file:delete(path(Id)),
-            {reply, ok, S1#{profiles := maps:remove(Id, Ps)}}
+            eagent_monitor:deleted(Id),
+            {reply, ok, (unindex(P, S1))#{profiles := maps:remove(Id, Ps)}}
     end;
 handle_call({agent_of, Id}, _From, #{agents := As} = S) ->
     {reply, case maps:find(Id, As) of {ok, {A, Pid}} -> {ok, A, Pid}; error -> none end, S};
@@ -608,7 +633,7 @@ handle_call({start_agent, Id, Opts}, _From, #{profiles := Ps, agents := As} = S)
             {reply, {ok, #{agent_id => AgentId, pid => Pid, started => false}}, S};
         {{ok, P}, _, _} ->
             S1 = stop_profile_agent(Id, S),
-            case launch(P, Ps) of
+            case launch(P, relations(P, S)) of
                 {ok, AgentId, Pid} ->
                     Ref = monitor(process, Pid),
                     #{agents := As1, monitors := Ms} = S1,
@@ -642,10 +667,38 @@ code_change(_OldVsn, S, _Extra) -> {ok, S}.
 
 %% -- Internal -----------------------------------------------------------------
 
-launch(#{<<"id">> := Id, <<"name">> := Name, <<"tools">> := Tools0} = P, Ps0) ->
+%% Who depends on whom, kept as an index so nothing scans every profile:
+%% dependents => #{Id => [Ids whose depends_on names Id]}.
+index(#{<<"id">> := Id} = P, #{dependents := Dx} = S) ->
+    Dx1 = lists:foldl(fun(T, Acc) -> Acc#{T => lists:usort([Id | maps:get(T, Acc, [])])} end,
+                      Dx, depends_on(P)),
+    S#{dependents := Dx1}.
+
+unindex(#{<<"id">> := Id} = P, #{dependents := Dx} = S) ->
+    Dx1 = lists:foldl(fun(T, Acc) ->
+                          case lists:delete(Id, maps:get(T, Acc, [])) of
+                              [] -> maps:remove(T, Acc);
+                              L -> Acc#{T => L}
+                          end
+                      end, Dx, depends_on(P)),
+    S#{dependents := Dx1}.
+
+depends_on(P) -> [T || T <- lists:usort(maps:get(<<"depends_on">>, P, [])), is_binary(T)].
+
+%% P and the profiles on this node related to it: what it depends on or
+%% consults, and what depends on it. eagent_owners:related/2 over this small
+%% map gives the same answer as over all profiles.
+relations(#{<<"id">> := Id} = P, #{profiles := Ps, dependents := Dx}) ->
+    Named = depends_on(P) ++ [C || C <- maps:get(<<"consults">>, P, []), is_binary(C)],
+    maps:put(Id, P, maps:with(Named ++ maps:get(Id, Dx, []), Ps)).
+
+related_ids(P, S) -> eagent_owners:related_ids(P, relations(P, S)).
+
+%% Rel: P and its related owners on this node (relations/2).
+launch(#{<<"id">> := Id, <<"name">> := Name, <<"tools">> := Tools0} = P, Rel) ->
     AgentId = <<"profile-", Id/binary>>,
     %% its related owners may live on other nodes of the cluster
-    Ps = with_peers(Ps0),
+    Ps = with_peers(Rel),
     AskOwner = [<<"ask_owner">> || eagent_owners:related_ids(P, Ps) =/= [], not lists:member(<<"ask_owner">>, Tools0)],
     %% every instance can calculate exactly (eagent_calc), unless its profile
     %% says "calculate": false

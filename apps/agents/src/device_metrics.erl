@@ -13,6 +13,16 @@
 %%   metrics_max_series            [10000]   new series beyond this refused
 %%   metrics_max_samples           [10000]   per series; oldest dropped
 %%   metrics_retention_ms     [604800000]    7 days; older samples dropped
+%%   metrics_store                 [file]    file: snapshots as files even when eagent's
+%%                                           store (Mnesia) runs; db: in the store
+%%
+%% Intake without a process: record/3 writes the sample and its series straight
+%% into the tables (public, write_concurrency), in the caller's own process.
+%% With many devices each pushing every few seconds, one process taking every
+%% reading became the bottleneck: at 10,000 devices its mailbox reached ~10,000
+%% messages and readings reached the monitor too late (satellite-swarm-eagents,
+%% 2026-12-05). A series is written by its own device's pushes, so writers do not
+%% contend; the process keeps the snapshot, the retention sweep and deletions.
 %%
 %% Persistence: the tables are snapshotted to AGENTS_METRICS_DIR (else the
 %% agents `metrics_dir` setting, default /data/metrics) every
@@ -22,6 +32,7 @@
 -module(device_metrics).
 -behaviour(gen_server).
 
+-export([known_device/1]).
 -export([start_link/0,
          record/3, ingest_json/2, parse_payload/1,
          list_devices/0, list_metrics/1, recent/3, summary/3,
@@ -46,9 +57,28 @@ delete_device(Dev) ->
 -spec record(binary(), map(), integer() | undefined) ->
     {ok, #{stored := non_neg_integer(), rejected := [map()]}} | {error, term()}.
 record(Device, Metrics, Ts) when is_map(Metrics) ->
-    case valid_name(Device) of
-        false -> {error, invalid_device_id};
-        true  -> gen_server:call(?MODULE, {record, Device, Metrics, ts(Ts)})
+    case {valid_name(Device), ets:whereis(?SAMPLES)} of
+        {false, _} -> {error, invalid_device_id};
+        {true, undefined} -> exit({noproc, {?MODULE, record, [Device]}});
+        {true, _} ->
+            T = ts(Ts),
+            {Stored, Rejected} =
+                maps:fold(fun(Name, Value, {S, R}) ->
+                    case store(Device, Name, Value, T, erlang:unique_integer([positive, monotonic])) of
+                        ok              -> {S + 1, R};
+                        {error, Reason} -> {S, [#{metric => Name, reason => Reason} | R]}
+                    end
+                end, {0, []}, Metrics),
+            Stored > 0 andalso changed(),
+            {ok, #{stored => Stored, rejected => lists:reverse(Rejected)}}
+    end.
+
+%% Something was recorded since the last snapshot (read by the snapshot timer).
+changed() -> atomics:put(persistent_term:get({?MODULE, changed}), 1, 1).
+take_changed() ->
+    case persistent_term:get({?MODULE, changed}, undefined) of
+        undefined -> false;
+        A -> atomics:exchange(A, 1, 0) =:= 1
     end.
 
 -spec ingest_json(binary(), binary()) -> {ok, map()} | {error, term()}.
@@ -71,22 +101,36 @@ parse_payload(Json) ->
         {error, invalid_json}
     end.
 
-%% [#{device, metrics, samples, last_seen}] sorted by device.
+%% [#{device, metrics, samples, last_seen}] sorted by device. One pass over the
+%% series (it was one per device: 10,000 devices x 40,000 series per call).
 list_devices() ->
-    Series = ets:tab2list(?SERIES),
-    Devices = lists:usort([D || {{D, _}, _, _, _} <- Series]),
-    [begin
-         Mine = [S || {{D, _}, _, _, _} = S <- Series, D =:= Dev],
-         #{device    => Dev,
-           metrics   => length(Mine),
-           samples   => lists:sum([C || {_, C, _, _} <- Mine]),
-           last_seen => lists:max([T || {_, _, T, _} <- Mine])}
-     end || Dev <- Devices].
+    ByDev = ets:foldl(fun({{D, _}, C, T, _}, Acc) ->
+                          maps:update_with(D, fun({N, Cs, L}) -> {N + 1, Cs + C, max(L, T)} end, {1, C, T}, Acc)
+                      end, #{}, ?SERIES),
+    [#{device => D, metrics => N, samples => Cs, last_seen => L} || {D, {N, Cs, L}} <- lists:sort(maps:to_list(ByDev))].
 
-%% [#{metric, samples, last_ts, last_value}] for one device ([] if unknown).
+%% [#{metric, samples, last_ts, last_value}] for one device ([] if unknown),
+%% sorted by metric. It walks the device's own keys of the samples table (an
+%% ordered set keyed {Device, Metric, Ts, Seq}): one step per metric, whatever
+%% the number of devices.
 list_metrics(Device) ->
     [#{metric => M, samples => C, last_ts => T, last_value => V}
-     || {{D, M}, C, T, V} <- lists:keysort(1, ets:tab2list(?SERIES)), D =:= Device].
+     || M <- metric_names(Device), {_, C, T, V} <- ets:lookup(?SERIES, {Device, M})].
+
+%% Has the device any samples? One step of the ordered set.
+known_device(Device) -> metric_names(Device, ets:next(?SAMPLES, {Device, -1, 0, 0}), 1) =/= [].
+
+metric_names(Device) -> metric_names(Device, ets:next(?SAMPLES, {Device, -1, 0, 0}), infinity).
+
+%% Numbers sort before binaries and lists after integers, so {D, -1, 0, 0} is
+%% before every key of D, and {D, M, [], 0} after every key of D's metric M.
+metric_names(_, _, 0) -> [];
+metric_names(Device, {Device, M, _, _}, N) ->
+    [M | metric_names(Device, ets:next(?SAMPLES, {Device, M, [], 0}), dec(N))];
+metric_names(_, _, _) -> [].
+
+dec(infinity) -> infinity;
+dec(N) -> N - 1.
 
 %% Samples [{Ts, Value}] oldest first; Opts: since (ms), limit (newest N).
 recent(Device, Metric, Opts) ->
@@ -131,10 +175,14 @@ init([]) ->
             undefined;
         D -> D
     end,
-    L1 = ets_snapshot:restore(?SAMPLES, Dir, fun() ->
-        ets:new(?SAMPLES, [named_table, ordered_set, protected, {read_concurrency, true}]) end),
-    L2 = ets_snapshot:restore(?SERIES, Dir, fun() ->
-        ets:new(?SERIES, [named_table, set, protected, {read_concurrency, true}]) end),
+    _ = persistent_term:get({?MODULE, changed}, undefined) =:= undefined andalso
+        persistent_term:put({?MODULE, changed}, atomics:new(1, [])),
+    Store = store(Dir),
+    %% public: readings are written by the callers of record/3 (see the top)
+    L1 = loaded(ets_snapshot:restore(?SAMPLES, Dir, fun() ->
+        ets:new(?SAMPLES, [named_table, ordered_set, public, {read_concurrency, true}, {write_concurrency, true}]) end, Store)),
+    L2 = loaded(ets_snapshot:restore(?SERIES, Dir, fun() ->
+        ets:new(?SERIES, [named_table, set, public, {read_concurrency, true}, {write_concurrency, true}]) end, Store)),
     case {L1, L2} of
         {loaded, loaded} ->
             logger:info("[device_metrics] restored ~p samples in ~p series from ~s",
@@ -147,18 +195,25 @@ init([]) ->
     end,
     self() ! sweep,                          %% apply retention to restored data
     erlang:send_after(snapshot_ms(), self(), snapshot),
-    {ok, #{seq => 0, dir => Dir, dirty => false, saving => undefined}}.
+    {ok, #{dir => Dir, store => Store, dirty => false, saving => undefined}}.
 
-handle_call({record, Dev, Metrics, Ts}, _From, #{seq := Seq0} = State) ->
-    {Stored, Rejected, Seq} =
-        maps:fold(fun(Name, Value, {S, R, Q}) ->
-            case store(Dev, Name, Value, Ts, Q) of
-                ok              -> {S + 1, R, Q + 1};
-                {error, Reason} -> {S, [#{metric => Name, reason => Reason} | R], Q}
-            end
-        end, {0, [], Seq0}, Metrics),
-    {reply, {ok, #{stored => Stored, rejected => lists:reverse(Rejected)}},
-     State#{seq := Seq, dirty := maps:get(dirty, State) orelse Stored > 0}};
+%% Where the readings are kept: files in Dir (metrics_store = file, the default),
+%% even when eagent's store runs: Mnesia's disc_copies would hold every reading in
+%% memory a second time, and each sync copies and hashes the whole table (at
+%% 10,000 devices it ran out of memory). metrics_store = db keeps them in the
+%% store. Without a usable Dir, the store (if it runs) is used as before.
+store(undefined) -> #{};
+store(_Dir) ->
+    case application:get_env(agents, metrics_store, file) of
+        db -> #{};
+        _ -> #{store => file}
+    end.
+
+%% moved from one place to the other is restored as well (a table that reported
+%% `migrated` was taken for an incomplete snapshot, and both were emptied)
+loaded(migrated) -> loaded;
+loaded(X) -> X.
+
 handle_call({delete_device, Dev}, _From, State) ->
     N = ets:select_delete(?SAMPLES, [{{{Dev, '_', '_', '_'}, '_'}, [], [true]}]),
     _ = ets:select_delete(?SERIES, [{{{Dev, '_'}, '_', '_', '_'}, [], [true]}]),
@@ -181,10 +236,16 @@ handle_info(sweep, State) ->
 %% about 4 s (seen in production, 2026-11-28), and every push waiting behind
 %% it timed out after 5 s. One at a time; what changes meanwhile is dirty
 %% again and goes with the next one.
-handle_info(snapshot, #{dirty := true, saving := undefined} = State) ->
-    erlang:send_after(snapshot_ms(), self(), snapshot),
-    {_, Ref} = spawn_monitor(fun() -> ok = write_snapshot(State) end),
-    {noreply, State#{dirty := false, saving := Ref}};
+handle_info(snapshot, #{saving := undefined} = State) ->
+    case maps:get(dirty, State) orelse take_changed() of
+        true ->
+            erlang:send_after(snapshot_ms(), self(), snapshot),
+            {_, Ref} = spawn_monitor(fun() -> ok = write_snapshot(State) end),
+            {noreply, State#{dirty := false, saving := Ref}};
+        false ->
+            erlang:send_after(snapshot_ms(), self(), snapshot),
+            {noreply, State}
+    end;
 handle_info(snapshot, State) ->
     erlang:send_after(snapshot_ms(), self(), snapshot),
     {noreply, State};
@@ -220,15 +281,15 @@ store(Dev, Name, Value, Ts, Seq) ->
 
 insert({Dev, Name} = Key, Value, Ts, Seq) ->
     ets:insert(?SAMPLES, {{Dev, Name, Ts, Seq}, Value}),
-    {Count, LastTs, LastV} = case ets:lookup(?SERIES, Key) of
-        [{_, C, T, V}] -> {C, T, V};
-        []             -> {0, Ts, Value}
+    case ets:insert_new(?SERIES, {Key, 1, Ts, Value}) of
+        true -> ok;
+        false ->
+            _ = ets:update_counter(?SERIES, Key, {2, 1}),
+            case ets:lookup(?SERIES, Key) of
+                [{_, _, LastTs, _}] when Ts >= LastTs -> ets:update_element(?SERIES, Key, [{3, Ts}, {4, Value}]);
+                _ -> true                    %% late sample: keep the newest as "last"
+            end
     end,
-    {NewLastTs, NewLastV} = case Ts >= LastTs of
-        true  -> {Ts, Value};
-        false -> {LastTs, LastV}         %% late sample: keep the newest as "last"
-    end,
-    ets:insert(?SERIES, {Key, Count + 1, NewLastTs, NewLastV}),
     trim(Key, now_ms() - retention_ms(), max_samples()),
     ok.
 
@@ -297,8 +358,8 @@ with_ts(P, Metrics) ->
         _ -> {error, invalid_timestamp}
     end.
 
-write_snapshot(#{dir := Dir}) ->
-    case ets_snapshot:save([?SAMPLES, ?SERIES], Dir) of
+write_snapshot(#{dir := Dir} = State) ->
+    case ets_snapshot:save([?SAMPLES, ?SERIES], Dir, maps:get(store, State, #{})) of
         ok -> ok;
         {error, R} = E ->
             logger:warning("[device_metrics] snapshot to ~s failed: ~p", [Dir, R]),

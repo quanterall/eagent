@@ -86,7 +86,7 @@ prefixes() ->
      {<<"admin">>,     <<"/api/admin">>}] ++
     [{W, <<"/api/eagents/", W/binary>>}
      || W <- [<<"stats">>, <<"alerts">>, <<"monitor">>, <<"approvals">>,
-              <<"runs">>, <<"map">>, <<"tools">>, <<"examples">>, <<"prove">>, <<"run_code">>]] ++
+              <<"runs">>, <<"map">>, <<"tools">>, <<"examples">>, <<"prove">>, <<"run_code">>, <<"commerce">>]] ++
     [{<<"health">>,    <<"/api/health">>}].
 
 join(Base, [])     -> Base;

@@ -175,6 +175,8 @@ apps/
   vecstore/        the local vector store: packed vectors, keywords (BM25),
                    both ranked together, one snapshot file per store
   mqtt_bridge/     MQTT in and out (device metrics, alerts)
+  commerce/        agents buying and selling: x402, MPP, AP2, ACP, UCP, in
+                   Erlang; test networks only, keys outside eagent
 config/            sys.config, vm.args
 run.sh             build and start the node
 Dockerfile         the image the FVLLMP stack runs
@@ -297,6 +299,7 @@ Then open **http://localhost:8080/login**. The admin token is in `data/admin_tok
 | `AGENTS_PORT` | 8080 | the HTTP port |
 | `AGENTS_API_TOKEN` | made once, kept in `data/admin_token` | the operator's token |
 | `AGENTS_DATA_DIR` | `./data` | everything eagent keeps: instances, documents, procedures, metrics, its database |
+| `AGENTS_DOCS_DIR` | `$AGENTS_DATA_DIR/documents` | documents kept whole, with their versions |
 | `SANDBOX_ENABLED` | on where it can be confined | code runs in the sandbox |
 | `MQTT_ENABLED` | false | device metrics over MQTT (needs a broker) |
 | `EAGENT_ASSISTANT`, `EAGENT_HOME` | off | the chat assistant, and `/` leading to its chat |
@@ -449,6 +452,101 @@ dashboard shows these per instance.
 - URLs a team may call (`api_base_url`, webhooks): `AGENTS_CLIENT_API_URLS`
   plus proposals the operator approved.
 
+## Documents: create, search, edit
+
+A domain's documents are kept whole, with their versions (`eagent_docs`), beside the knowledge store's chunks: the
+chunks are only for finding passages, and a text can't be read back from them as it was written. Each save makes a
+new version and replaces the document's chunks (its id is their source), so `knowledge_base_retrieval` finds the new
+text at once.
+
+- **Kept** as files: `$AGENTS_DATA_DIR/documents/<domain>/<id>/` (`AGENTS_DOCS_DIR`), `doc.json` and one `v<N>.txt`
+  per version, the last 50 kept.
+- **Created** from JSON (title, text, tags, metadata) or from a file: Markdown, text, Word (.docx) and PDF, read in
+  Erlang (`eagent_doc_extract`, `eagent_pdf`: the page tree, object streams, embedded fonts through their ToUnicode
+  maps). A scan has no text to read (OCR it first); `pdftotext`, when the host has it, is tried only for a PDF
+  eagent can't read. A PDF or Word file is kept as its text.
+- **Searched** by its words, always, and by meaning when there is an embeddings endpoint; one result per document,
+  with the passage and the section it is in.
+- **Edited** whole, by section (the body under a Markdown heading), by find and replace (a passage that occurs once,
+  or every one with `all`), or appended to. An edit made on an older version (`base_version`) is refused with 409,
+  so no one's change is overwritten; any version can be read or restored.
+- **By instances:** `doc_search`, `doc_read` (read-only, also in a public chat), `doc_create` and `doc_edit`, on
+  their own domain, when the profile lists them in `tools`. An instance creates documents freely; with an owner, its
+  edits wait for approval (kind `document`) and are made when approved, unless the document changed meanwhile.
+
+```sh
+curl -X POST -H 'Content-Type: application/json' $E/api/v1/knowledge/pump-x200/docs \
+     -d '{"title": "Bearing log", "text": "# Bearing log\n\n## Findings\n\nnone yet"}'
+curl -X POST -H 'Content-Type: application/pdf' --data-binary @manual.pdf "$E/api/v1/knowledge/pump-x200/docs?name=manual.pdf"
+curl "$E/api/v1/knowledge/pump-x200/docs?q=bearing%20temperature"
+curl -X PATCH -H 'Content-Type: application/json' $E/api/v1/knowledge/pump-x200/docs/bearing-log.md \
+     -d '{"op": "section", "section": "Findings", "text": "Bearing 2 runs warm.", "base_version": 1}'
+```
+
+## Selling and buying
+
+An instance can sell what its component offers and buy what it needs, over x402, MPP, ACP and UCP (`apps/commerce`;
+`eagent_commerce`). For now this is on test networks only. eagent holds no key: a buyer's payments are signed by a wallet
+outside it.
+
+```json
+"commerce": {
+  "sell": {"catalog": [{"sku": "gasket", "name": "Gasket G-12", "price": 2500, "currency": "USD", "decimals": 2, "stock": 8}],
+           "protocols": ["x402", "mpp", "acp", "ucp"], "pay_to": "0x…", "merchant": {"id": "parts-shop", "name": "Parts shop"}},
+  "buy":  {"signer": {"url": "http://127.0.0.1:8403", "token_env": "PUMP_SIGNER_TOKEN"}, "account": "0x…",
+           "sellers": [{"name": "parts", "url": "http://…/commerce/parts-shop/acp", "protocol": "acp"}],
+           "limits": {"usd": {"per_purchase": 10000, "per_day": 20000}}, "auto_approve_below": {"usd": 500}}
+}
+```
+
+- **Selling:**
+  - **Where buyers buy:** `/commerce/<instance>/x402`, `/mpp`, `/acp/...`, `/ucp/...`. These need no eagent token: the payment is what is checked.
+  - **Stock and sales** are kept per instance; each sale goes on its timeline.
+  - **Tools:** `commerce_catalog`, `commerce_sales`, `commerce_sell` (a price or stock change, which waits for the owner when there is one).
+  - **UCP with AP2 mandates:** add `"ap2": {"signer": {"url"}, "kid", "jwk", "trusted_keys": [{"kid", "jwk"}]}` to `sell`.
+    - The merchant's key stays at the external signer, which signs every checkout.
+    - Completing a checkout needs a Checkout Mandate, signed by a key the shop trusts.
+    - A buyer's listed seller then names its `mandate_key` (and an `open_mandate`, if the person signed one).
+- **Buying:**
+  - **`commerce_quote`** asks a listed seller its price.
+  - **`commerce_buy`** quotes first and checks the limits per purchase and per day, in that currency. From a
+    checkout seller (ACP, UCP) it can buy several products at once (`items`): one payment, all or nothing. It then waits for the owner's approval, unless the amount is under `auto_approve_below`.
+  - **The approved amount, in the approved currency, is the most it pays.** A seller who raises the price or changes the currency in the meantime is not paid.
+  - **An instance without an owner doesn't buy.**
+  - **Only listed sellers,** at addresses this node's outbound policy allows.
+  - **`commerce_purchases`** shows the purchases and their state.
+  - **Sessions:** a seller with `"sessions": true` is also paid over MPP sessions: one deposit, a voucher a request,
+    settled at close (`commerce_mpp_session`; on the local ledger only).
+  - **`up_to`** (x402 sellers whose profile says `"upto": true`): `qty` is the most; the seller sells what it has and
+    the instance pays for that only, under the amount approved.
+  - **Reordering** (`commerce.buy.reorder: [{"sku", "below", "seller", "buy_sku"?, "qty"}]`): an instance that sells
+    and buys restocks itself. When its own stock of `sku` falls below `below`, it buys `qty` from that listed seller,
+    as `commerce_buy` would: quoted, within the limits, and approved by the owner unless the amount is under
+    `auto_approve_below`. A rule orders again only after the stock was back at its level. Stock rises when a person
+    enters what arrived (Catalog), not when it is paid. Shown in the Catalog tab's Reorder column.
+  - **Finding suppliers:** `commerce_discover {url}` reads a seller's catalog (an eagent instance's public
+    `GET /commerce/<id>`: products, prices, what is available, where to buy over each protocol) or a UCP merchant's
+    profile. `commerce_add_seller {name, url, protocol, note}` asks the owner to list it; nothing changes until they
+    approve.
+- **On a test network for real:** with `COMMERCE_FACILITATOR_URL=https://x402.org/facilitator`, x402 and MPP `evm`
+  payments settle in test USDC on Base Sepolia. The buyer's key is in `tools/commerce/eagent-signer`, outside eagent.
+  See [docs/commerce-testnet.md](docs/commerce-testnet.md).
+- **The dashboard's Commerce page** (`/eagents/commerce.html`): every instance that sells or buys, in tabs:
+  - **Overview:** sales today and over 7 days, bought today, what awaits approval or a decision, low stock;
+  - **Needs a decision:** payments whose answer was lost, decided Paid or Not paid, with a note;
+  - **Purchases:** with Approve and Reject; **Sales;** **Catalog:** price and stock, changed at once by a person.
+  Its data: `GET /api/v1/commerce` (a team's token: its own instances), and
+  `POST /api/v1/instances/:id/commerce/products/:sku {"price"?, "stock"?, "name"?}`. Charts of what was sold and bought
+  per day; CSV export: `GET /api/v1/commerce/{sales,purchases}.csv?from=YYYY-MM-DD&to=YYYY-MM-DD&instance=`.
+- **Refunds,** by a person: `POST /api/v1/instances/:id/commerce/refunds/:order {"reason", "amount"?, "restock"?,
+  "transaction"?}` (or Refund on the Sales tab). A card-style charge is refunded by its PSP; a stablecoin sale by a
+  transfer back from `pay_to`, signed by the seller's `commerce.sell.refund_signer` (`{"url", "token_env"?}`, a key
+  outside eagent); without one, pay it back yourself and give its `transaction`.
+- **Notifications** about purchases come only in the Averato Messenger: a purchase to approve as a proposal card.
+- **Overview:** `GET /api/v1/instances/:id/commerce` returns what an instance sells (catalog, stock, last sales) and buys (last purchases).
+  A payment whose answer was lost waits there (`unknown`) for a person:
+  `POST /api/v1/instances/:id/commerce/{orders|purchases}/:id {"outcome": "paid" | "not_paid"}`.
+
 ## State and backups
 
 eagent's state lives in ETS for reads and in Mnesia for durability
@@ -593,6 +691,9 @@ header.
 | `GET /api/v1/approvals` | what waits for owners; `POST …/:id/approve` or `/reject` |
 | `GET /api/v1/tools` | MCP servers and their tools; `POST` reconnects |
 | `GET /api/v1/map` | instances, their health and owners, who depends on / consults whom |
+| `GET /api/v1/knowledge/:domain/docs` | a domain's documents; `?q=` searches; `POST` creates (JSON or a file) |
+| `PATCH /api/v1/knowledge/:domain/docs/:doc` | an edit (`section`, `find_replace`, `append`, `replace`); `GET …/versions`, `POST …/restore` |
+| `GET /api/v1/instances/:id/commerce` | what an instance sells (catalog, stock, sales) and buys (purchases) |
 | `GET /eagents` | the dashboard |
 
 For other teams' services (client tokens, the API, recipes for component and device owners): [docs/owners-guide.md](docs/owners-guide.md).

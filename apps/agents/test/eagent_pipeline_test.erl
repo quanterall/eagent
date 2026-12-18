@@ -139,6 +139,7 @@ pipeline_test_() ->
         {"writes need the model unless the profile allows them",     fun writes_need_model/0},
         {"fast path off for the instance",                            fun disabled_profile/0},
         {"another number in a slot replays with it",                  fun slot_replays/0},
+        {"an answer claiming an action not taken is not learned",    fun no_learning_of_actions_not_taken/0},
         {"incidental argument changes merge into one procedure",     fun merges_by_signature/0},
         {"steps carrying the request's own text are not learned",    fun request_specific_skipped/0},
         {"an answer stating live values it did not read is not learned", fun live_values_skipped/0},
@@ -266,6 +267,25 @@ disabled_profile() ->
     [Match] = [D || #{phase := skill_match, data := D} <- maps:get(phase_trace, R)],
     ?assertMatch(#{skipped := true}, Match),
     {ok, _} = device_profiles:put_profile(?PUMP).
+
+%% an answer reporting a command this run did not send is not learned: an
+%% approval id none of its tool results produced, or "pending approval" with no write
+no_learning_of_actions_not_taken() ->
+    Read = [#{<<"tool">> => <<"device_metrics">>,
+              <<"args">> => #{<<"device">> => <<"pump-x200">>, <<"metric">> => <<"pressure_bar">>, <<"operation">> => <<"summary">>}}],
+    ?assertEqual({skipped, claims_action_not_taken},
+                 fast_path:learn(<<"pump-x200">>, <<"Restart the pump now">>,
+                                 <<"Pressure is 4.2 bar. The restart is pending operator approval (approval_id: appr_c22c52fcee1b).">>,
+                                 calls(Read), undefined)),
+    ?assertEqual({skipped, claims_action_not_taken},
+                 fast_path:learn(<<"pump-x200">>, <<"Restart the pump now">>,
+                                 <<"Pressure is 4.2 bar; the restart is pending approval.">>, calls(Read), undefined)),
+    %% the same claim, made by the run that sent the write, is its own: not skipped for it
+    Write = Read ++ [#{<<"tool">> => <<"device_api">>,
+                       <<"args">> => #{<<"device">> => <<"pump-x200">>, <<"path">> => <<"/restart">>, <<"method">> => <<"POST">>}}],
+    ?assertNotEqual({skipped, claims_action_not_taken},
+                    fast_path:learn(<<"pump-x200">>, <<"Restart the pump now">>,
+                                    <<"The restart is pending operator approval.">>, calls(Write), undefined)).
 
 slot_replays() ->
     %% a metric without a range (abnormal_escalates left pressure out of range)

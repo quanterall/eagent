@@ -42,6 +42,12 @@ init([]) ->
           restart => permanent, shutdown => 5000,
           type => worker, modules => [vector_knowledge_store]},
 
+        %% documents kept whole, with their versions; indexed into the store above
+        #{id => eagent_docs,
+          start => {eagent_docs, start_link, []},
+          restart => permanent, shutdown => 5000,
+          type => worker, modules => [eagent_docs]},
+
         %% knowledge triples, beside the documents (the paper's semantic memory)
         %% the key process, only with the averato_pq backend (eagent_keyd)
         %% and the revocation feeds this node holds (eagent_revocations)
@@ -96,6 +102,9 @@ init([]) ->
           start => {eagent_approvals, start_link, []},
           restart => permanent, shutdown => 5000,
           type => worker, modules => [eagent_approvals]},
+        %% what instances sell and buy (eagent_commerce)
+        #{id => eagent_commerce, start => {eagent_commerce, start_link, []},
+          restart => permanent, shutdown => 5000, type => worker, modules => [eagent_commerce]},
 
         %% proactive monitoring: checks each instance on a schedule
         #{id => eagent_monitor,

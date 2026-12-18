@@ -1,0 +1,116 @@
+#!/usr/bin/env escript
+%% -*- erlang -*-
+%%! +sbtu +A1
+%% x402-live: eagent's x402 against a real facilitator on a test network
+%% (Base Sepolia by default; COMMERCE_FACILITATOR_URL, default
+%% https://x402.org/facilitator). Uses apps/commerce from _build; a test key
+%% only, never a real one.
+%%
+%%   x402-live check [--key FILE] [--amount N]          what it settles; a signed transfer verified
+%%                                                      (no money needed: an empty key gives insufficient_funds,
+%%                                                      which shows the signature and the format were accepted)
+%%   x402-live new-key FILE                             a new test key (mode 600), its address to fund
+%%   x402-live address --key FILE
+%%   x402-live pay --key FILE --pay-to ADDR [--amount N]   a real test-network transfer: verified, settled
+%%
+%% N: USDC atomic units (default 10000 = 0.01 USDC). Fund an address with test
+%% USDC at https://faucet.circle.com (Base Sepolia); the facilitator pays the gas.
+-mode(compile).
+
+-define(USDC, <<"0x036CbD53842c5426634e7929541eC2318f3dCF7e">>).
+-define(NET, <<"eip155:84532">>).
+
+main(Args) ->
+    try setup(), run(Args) of
+        ok -> halt(0);
+        {exit, N} -> halt(N)
+    catch
+        throw:{usage, M} -> io:format(standard_error, "~ts~nsee the head of this file for usage~n", [M]), halt(2);
+        throw:{fail, M} -> io:format(standard_error, "x402-live: ~ts~n", [M]), halt(1)
+    end.
+
+setup() ->
+    ok = io:setopts(standard_io, [{encoding, unicode}]),
+    Here = filename:dirname(filename:absname(escript:script_name())),
+    Root = filename:dirname(filename:dirname(Here)),
+    [code:add_patha(D) || D <- filelib:wildcard(filename:join(Root, "_build/default/lib/*/ebin"))],
+    code:which(commerce_eip712) =/= non_existing orelse throw({fail, "build eagent first (rebar3 compile)"}),
+    {ok, wallet, Bin} = compile:file(filename:join(Here, "wallet.erl"), [binary, report]),
+    {module, wallet} = code:load_binary(wallet, "wallet.erl", Bin),
+    {ok, _} = application:ensure_all_started(inets),
+    {ok, _} = application:ensure_all_started(ssl),
+    case os:getenv("COMMERCE_FACILITATOR_URL") of
+        false -> os:putenv("COMMERCE_FACILITATOR_URL", "https://x402.org/facilitator");
+        _ -> ok
+    end,
+    ok.
+
+run(["new-key", File]) ->
+    case wallet:new_key(File) of
+        {ok, A} -> io:format("~s~nfund it with test USDC (Base Sepolia): https://faucet.circle.com~n", [A]);
+        {error, exists} -> throw({fail, File ++ " exists: not overwritten"})
+    end;
+run(["address" | Opts]) ->
+    io:format("~s~n", [wallet:address(key(opts(Opts)))]);
+run(["check" | Opts]) ->
+    O = opts(Opts),
+    {http, Url} = commerce_rails:backend(),
+    io:format("facilitator ~s~n", [Url]),
+    case commerce_rails:supported() of
+        {ok, Kinds} -> [io:format("  supports ~s on ~s~n", [maps:get(<<"scheme">>, K), maps:get(<<"network">>, K)]) || K <- Kinds];
+        {error, Why} -> throw({fail, io_lib:format("/supported: ~0p", [Why])})
+    end,
+    Priv = case maps:find(key, O) of {ok, _} -> key(O); error -> crypto:strong_rand_bytes(32) end,
+    PayTo = maps:get(pay_to, O, <<"0x000000000000000000000000000000000000dEaD">>),
+    {Payload, Req} = payment(Priv, PayTo, maps:get(amount, O, 10000)),
+    V = commerce_x402:verify(Payload, Req),
+    io:format("verify: ~ts~n", [json:encode(V)]),
+    case V of
+        #{<<"isValid">> := true} -> io:format("valid: this key can pay~n");
+        #{<<"invalidReason">> := R} when R =:= <<"insufficient_funds">>; R =:= <<"invalid_exact_evm_insufficient_balance">> ->
+            io:format("accepted but not funded (~s): the signature and format are right~n", [R]);
+        _ -> {exit, 1}
+    end;
+run(["pay" | Opts]) ->
+    O = opts(Opts),
+    PayTo = maps:get(pay_to, O, undefined),
+    PayTo =/= undefined orelse throw({usage, "pay needs --pay-to ADDR"}),
+    Priv = key(O),
+    {Payload, Req} = payment(Priv, PayTo, maps:get(amount, O, 10000)),
+    case commerce_x402:verify(Payload, Req) of
+        #{<<"isValid">> := true} ->
+            S = commerce_x402:settle(Payload, Req),
+            io:format("settle: ~ts~n", [json:encode(S)]),
+            case S of
+                #{<<"success">> := true, <<"transaction">> := Tx} -> io:format("https://sepolia.basescan.org/tx/~s~n", [Tx]);
+                _ -> {exit, 1}
+            end;
+        V -> io:format("verify: ~ts~n", [json:encode(V)]), {exit, 1}
+    end;
+run(_) -> throw({usage, "check | new-key FILE | address --key FILE | pay --key FILE --pay-to ADDR"}).
+
+%% a signed EIP-3009 transfer as an x402 v2 payment, and its requirements
+payment(Priv, PayTo, Amount) ->
+    Req = #{<<"scheme">> => <<"exact">>, <<"network">> => ?NET, <<"amount">> => integer_to_binary(Amount),
+            <<"asset">> => ?USDC, <<"payTo">> => PayTo, <<"maxTimeoutSeconds">> => 120,
+            <<"extra">> => #{<<"name">> => <<"USDC">>, <<"version">> => <<"2">>}},
+    Now = erlang:system_time(second),
+    Auth = #{<<"from">> => wallet:address(Priv), <<"to">> => PayTo, <<"value">> => integer_to_binary(Amount),
+             <<"validAfter">> => integer_to_binary(Now - 600), <<"validBefore">> => integer_to_binary(Now + 120),
+             <<"nonce">> => <<"0x", (binary:encode_hex(crypto:strong_rand_bytes(32), lowercase))/binary>>},
+    Domain = #{name => <<"USDC">>, version => <<"2">>, chainId => 84532, verifyingContract => ?USDC},
+    Sig = wallet:sign_transfer(Priv, {Domain, Auth}),
+    {#{<<"x402Version">> => 2, <<"accepted">> => Req, <<"resource">> => #{<<"url">> => <<"x402-live">>},
+       <<"payload">> => #{<<"signature">> => Sig, <<"authorization">> => Auth}}, Req}.
+
+key(O) ->
+    case maps:find(key, O) of
+        {ok, F} -> case wallet:load_key(F) of {ok, K} -> K; {error, W} -> throw({fail, io_lib:format("~s: ~0p", [F, W])}) end;
+        error -> throw({usage, "--key FILE is needed"})
+    end.
+
+opts(["--key", F | T]) -> (opts(T))#{key => F};
+opts(["--pay-to", A | T]) -> (opts(T))#{pay_to => list_to_binary(A)};
+opts(["--amount", N | T]) -> (opts(T))#{amount => list_to_integer(N)};
+opts([]) -> #{};
+opts([X | _]) -> throw({usage, "unknown option " ++ X}).

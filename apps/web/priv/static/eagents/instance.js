@@ -1,4 +1,4 @@
-// eagent instance page: one instance — ask it, its metrics, documents, follow-ups and notes,
+// eagent instance page: one instance — ask it, its metrics, documents, commerce, follow-ups and notes,
 // procedures, golden cases, history. The API calls are the public /api/v1 ones.
 (function () {
   "use strict";
@@ -188,6 +188,54 @@
             function (e) { msg.textContent = "not added: " + e.message; });
   }
 
+  // -- commerce: shown only when it sells or buys --------------------------------------
+  function money(amount, currency, decimals) {
+    var c = String(currency || "").toLowerCase(), d = typeof decimals === "number" ? decimals : (c === "usdc" ? 6 : 2);
+    var s = ((Number(amount) || 0) / Math.pow(10, d)).toFixed(d);
+    if (d > 2) s = s.replace(/0+$/, "").replace(/\.(\d)?$/, function (m, x) { return "." + (x || "0") + "0"; });
+    return s + " " + c.toUpperCase();
+  }
+  function small(head, rows, empty) {
+    if (!rows.length) return el("p", { cls: "muted", text: empty });
+    return el("div", { cls: "table-wrap" }, [el("table", {}, [el("thead", {}, [el("tr", {}, head.map(function (h) { return el("th", { text: h }); }))]),
+                                                            el("tbody", {}, rows)])]);
+  }
+  function loadCommerce() {
+    return api("GET", V + "/commerce").then(function (o) {
+      if (!o.sells && !o.buys) return;
+      $("commerce-card").hidden = false;
+      $("commerce-more").href = "/eagents/commerce.html?instance=" + encodeURIComponent(id);
+      var box = clear($("commerce"));
+      var waiting = (o.purchases || []).filter(function (p) { return p.status === "awaiting_approval"; }).length;
+      var unknown = (o.unknown || []).length + (o.purchases || []).filter(function (p) { return p.status === "outcome_unknown"; }).length;
+      if (waiting || unknown) {
+        box.appendChild(el("p", {}, [waiting ? el("span", { cls: "pill warn", text: waiting + " purchase" + (waiting > 1 ? "s" : "") + " to approve" }) : null, " ",
+          unknown ? el("a", { href: "/eagents/commerce.html?instance=" + encodeURIComponent(id) + "#decide" },
+                       [el("span", { cls: "pill err", text: unknown + " awaiting a decision" })]) : null]));
+      }
+      if (o.sells) {
+        box.appendChild(el("h3", { text: "Sells (" + (o.sells.protocols || []).join(", ") + ")" }));
+        box.appendChild(small(["Product", "Price", "Stock"], (o.sells.products || []).map(function (p) {
+          return el("tr", {}, [el("td", {}, [el("span", { cls: "mono", text: p.sku }), " ", el("span", { cls: "muted", text: p.name || "" })]),
+            el("td", { cls: "money", text: money(p.price, p.currency, p.decimals) }),
+            el("td", { text: String(p.stock) + (p.held ? " (" + p.held + " held)" : "") })]);
+        }), "No products."));
+        box.appendChild(small(["Last sales", "", ""], (o.sales || []).slice(0, 5).map(function (x) {
+          return el("tr", {}, [el("td", { text: EA.fmtTime(x.at) }), el("td", { text: x.qty + " × " + x.product }),
+                               el("td", { cls: "money", text: money(x.total, x.currency) })]);
+        }), "No sales yet."));
+      }
+      if (o.buys) {
+        box.appendChild(el("h3", { text: "Buys" }));
+        box.appendChild(small(["Last purchases", "", "", ""], (o.purchases || []).slice(0, 5).map(function (p) {
+          return el("tr", {}, [el("td", { text: EA.fmtTime(p.at) }), el("td", { text: (p.qty || "") + " × " + (p.sku || "") + " from " + (p.seller || "") }),
+                               el("td", { cls: "money", text: money(p.amount, p.currency) }),
+                               el("td", {}, [el("span", { cls: "pill", text: String(p.status || "").replace(/_/g, " ") })])]);
+        }), "No purchases yet."));
+      }
+    }, function () {});
+  }
+
   // -- follow-ups, notes, messages ------------------------------------------------------
   function loadFollowups() {
     var box = $("followups");
@@ -345,7 +393,7 @@
     api("GET", V).then(function (o) {
       ok(); header(o);
       return Promise.all([loadMetrics(), loadDocs(), loadFollowups(), loadProcedures(), loadGolden(), loadHistory(),
-                          loadAverato()]);
+                          loadAverato(), loadCommerce()]);
     }, function (e) { fail(e.status === 404 ? "No instance " + id + "." : e); });
     setInterval(function () { if (P) loadMetrics(); }, 30000);
   }

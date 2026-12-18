@@ -275,6 +275,23 @@ decide(KeyId, Conv, ApprId, Action, By, Item) ->
                     {ok, add_reply(KeyId, Conv, Confirm)};
                 E -> E
             end;
+        %% a purchase, or a change to what it sells (eagent_commerce): its owner decides from the card
+        {ok, #{kind := <<"commerce">>, instance := I} = _Appr} ->
+            case key_info(KeyId) of
+                {ok, #{instance := I}} ->
+                    case eagent_approvals:decide(ApprId, Action, By, <<"from the Averato Messenger">>) of
+                        {ok, #{status := St} = Done} ->
+                            Text = case {Action, St} of
+                                {reject, _} -> <<"Rejected by ", By/binary, ". Nothing is bought.">>;
+                                {approve, <<"executed">>} -> <<"Approved by ", By/binary, ": done.">>;
+                                {approve, _} -> iolist_to_binary([<<"Approved by ">>, By, <<", but it failed: ">>,
+                                                                  clip(maps:get(result, Done, <<>>))])
+                            end,
+                            {ok, add_reply(KeyId, Conv, Text)};
+                        E -> E
+                    end;
+                _ -> {error, not_found}
+            end;
         _ -> {error, not_found}
     end.
 
@@ -318,6 +335,12 @@ event(#{type := T} = E) when T =:= <<"alert.opened">>; T =:= <<"approval.request
         undefined -> ok;
         _ -> gen_server:cast(?MODULE, {event, E})
     end;
+%% commerce (eagent_commerce): only in the messenger, never by mail. A payment whose
+%% answer was lost, on either side, waits for a person.
+event(#{type := T} = E) when T =:= <<"commerce.unknown">> ->
+    case whereis(?MODULE) of undefined -> ok; _ -> gen_server:cast(?MODULE, {event, E}) end;
+event(#{type := <<"commerce.purchase">>, data := #{status := <<"outcome_unknown">>}} = E) ->
+    case whereis(?MODULE) of undefined -> ok; _ -> gen_server:cast(?MODULE, {event, E}) end;
 event(_) -> ok.
 
 %% -- the process ------------------------------------------------------------------------
@@ -395,10 +418,16 @@ handle_cast({event, #{type := T, instance := I} = E}, #{last := Last} = S) ->
     Now = now_ms(),
     Keys = [K || {_, #{instance := In, notify := true} = K} <- ets:tab2list(?KEYS), In =:= I],
     S1 = lists:foldl(fun(#{id := KeyId}, Acc = #{last := L}) ->
-                 case {Now - maps:get({KeyId, T}, L, 0) >= ?COOLDOWN_MS, latest_conv(KeyId)} of
+                 %% a commerce request is a card to decide, each its own (no cooldown hides one)
+                 {Cool, Extra} = case E of
+                     #{type := <<"approval.requested">>, data := #{kind := <<"commerce">>, id := ApprId}} ->
+                         {{KeyId, ApprId}, #{kind => proposal, proposal => ApprId}};
+                     _ -> {{KeyId, T}, #{}}
+                 end,
+                 case {Now - maps:get(Cool, L, 0) >= ?COOLDOWN_MS, latest_conv(KeyId)} of
                      {true, {ok, Conv}} ->
-                         {_, Acc1} = put_reply(KeyId, Conv, notice(E), Acc),
-                         Acc1#{last := (maps:get(last, Acc1))#{{KeyId, T} => Now}};
+                         {_, Acc1} = put_reply(KeyId, Conv, notice(E), Extra, Acc),
+                         Acc1#{last := (maps:get(last, Acc1))#{Cool => Now}};
                      _ -> Acc
                  end
              end, S#{last := Last}, Keys),
@@ -506,6 +535,16 @@ latest_conv(KeyId) ->
     end.
 
 %% A notification's text: the same words as the owner's mail (eagent_notify).
+notice(#{type := <<"commerce.unknown">>, instance := I, data := D}) ->
+    iolist_to_binary([I, <<": a sale may have been paid, but its answer was lost: ">>, txt(maps:get(qty, D, <<>>)), <<" x ">>,
+                      txt(maps:get(product, D, <<>>)), <<" (order ">>, txt(maps:get(order, D, <<>>)), <<").\n\n">>,
+                      <<"Look the payer up on the chain, then decide on the dashboard's Commerce page (Needs a decision). ">>,
+                      <<"Its stock stays held until then.">>]);
+notice(#{type := <<"commerce.purchase">>, instance := I, data := D}) ->
+    iolist_to_binary([I, <<": a purchase may have been paid, but its answer was lost: ">>, txt(maps:get(qty, D, <<>>)), <<" x ">>,
+                      txt(maps:get(sku, D, <<>>)), <<" for at most ">>, txt(maps:get(amount, D, <<>>)), <<" ">>,
+                      txt(maps:get(currency, D, <<>>)), <<".\n\nLook it up on the chain, then decide on the dashboard's Commerce page ">>,
+                      <<"(Needs a decision). It counts toward today's limit until then.">>]);
 notice(E) ->
     {Subject, Body} = eagent_notify:message(E, #{dashboard => dashboard()}),
     iolist_to_binary([Subject, <<"\n\n">>, Body]).
@@ -515,6 +554,10 @@ dashboard() ->
         U when is_list(U), U =/= "" -> list_to_binary(U);
         _ -> <<"the eagent dashboard">>
     end.
+
+txt(B) when is_binary(B) -> B;
+txt(I) when is_integer(I) -> integer_to_binary(I);
+txt(T) -> iolist_to_binary(io_lib:format("~0p", [T])).
 
 clip(T) when is_binary(T), byte_size(T) > ?MAX_TEXT -> <<(binary:part(T, 0, ?MAX_TEXT - 3))/binary, "...">>;
 clip(T) when is_binary(T) -> T;

@@ -1,5 +1,14 @@
 %% eagent_market: an agent's deals and its chain signatures, over the paired
-%% channel with its owner's phone (protocol 2.3 §9; the market formats v0.2).
+%% channel with its owner's phone (protocol 2.3 §9; the market formats v0.4).
+%%
+%% Formats v0.3 (12 December 2026): a relay is never paid in money, only in
+%% introductions (relay_contacts_max, pay_kind `contacts`), so a purchase's fee is
+%% always 0 and nothing is bonded; v0.2's money (relay_fee_max, `bp`, `fixed`, a fee
+%% above 0) is refused with a_relay_paid_in_money. Formats v0.4: an offer's terms say
+%% its ring, `AVER` (the default when absent) or `AVERa` (the Agent Ring, served only
+%% where its escrow and token are pinned); a deal is in its offer's ring only.
+%% And a step without a deal (§9.3): `bridge-out`, an agent's AVERa brought back to
+%% its owner, signed only for the amount its owner asked for (bring_back/3).
 %%
 %% eagent keeps its own record of each deal (role, accounts, price, fee, lock)
 %% and of the escrow step it asked for (market.step). When the phone answers
@@ -48,12 +57,15 @@
 -module(eagent_market).
 
 -export([record_deal/3, deal/2, want_step/4, sign/2]).
--export([offer_in/3, offers/1, buy/3, answer_in/2, fee/3, purchases/1]).
+-export([offer_in/3, offers/1, buy/3, answer_in/2, purchases/1]).
 -export([sell/3, my_offers/1, purchase_in/3]).
 -export([deal_in/3, next_step/3, decide/3, deals/1]).
+-export([bring_back/3, ring/1]).
 
 -define(STEPS, [<<"open">>, <<"pay">>, <<"approve">>, <<"dispute">>, <<"settle">>, <<"cancel">>]).
 -define(PENDING_S, 900).
+%% the pending bridge-out, kept apart from deals (whose keys are 32 hex characters)
+-define(BRIDGE_OUT, <<"bridge-out">>).
 
 %% record_deal(Instance, Ref, Deal) -> ok: Deal = #{<<"role">> => buyer | seller,
 %% <<"seller_account">>, <<"relay_account">> (or null), <<"price">>, <<"fee">>,
@@ -79,19 +91,67 @@ want_step(Instance, Ref, Step, Args) ->
                    <<"args">> => maps:with([<<"outcome">>, <<"amount">>], Rec)}}
     end.
 
-%% The step as the key process takes it, from eagent's own record of the deal.
-step_record(<<"open">> = S, Ref, D, _) ->
+%% The step as the key process takes it, from eagent's own record of the deal; an AVERa
+%% deal's ring in every one of its steps (the key process checks each by its ring's escrow
+%% and token, as the Averato platform specifies).
+step_record(Step, Ref, D, Args) -> with_ring(D, step_base(Step, Ref, D, Args)).
+
+step_base(<<"open">> = S, Ref, D, _) ->
     #{<<"step">> => S, <<"ref">> => Ref, <<"seller_account">> => maps:get(<<"seller_account">>, D),
       <<"relay_account">> => maps:get(<<"relay_account">>, D, null), <<"price">> => maps:get(<<"price">>, D),
       <<"fee">> => maps:get(<<"fee">>, D), <<"lock_ms">> => maps:get(<<"lock_ms">>, D)};
-step_record(<<"pay">> = S, Ref, D, _) ->
-    %% the buyer pays the price; a relayed sale's seller bonds the fee
+step_base(<<"pay">> = S, Ref, D, _) ->
+    %% the buyer pays the price; a v0.2 deal's relayed seller bonds its fee (v0.3 has none)
     Amount = case maps:get(<<"role">>, D) of <<"seller">> -> maps:get(<<"fee">>, D); _ -> maps:get(<<"price">>, D) end,
     #{<<"step">> => S, <<"ref">> => Ref, <<"amount">> => Amount};
-step_record(<<"approve">> = S, Ref, _, #{<<"outcome">> := O}) when O =:= <<"release">>; O =:= <<"refund">> ->
+step_base(<<"approve">> = S, Ref, _, #{<<"outcome">> := O}) when O =:= <<"release">>; O =:= <<"refund">> ->
     #{<<"step">> => S, <<"ref">> => Ref, <<"outcome">> => O};
-step_record(<<"approve">>, _, _, _) -> error(no_outcome);
-step_record(S, Ref, _, _) -> #{<<"step">> => S, <<"ref">> => Ref}.
+step_base(<<"approve">>, _, _, _) -> error(no_outcome);
+step_base(S, Ref, _, _) -> #{<<"step">> => S, <<"ref">> => Ref}.
+
+%% bring_back(Instance, KeyId, Frame) -> {ok, StepFrame} | {error, Why}: its owner asks, over
+%% the paired channel (market.bring-back {amount}, µAVERa), for part of the agent's AVERa
+%% back as AVER (AGENT_PEER_PROTOCOL §9.3, bridge-out). Kept as the step asked for: the
+%% phone then prepares EnergyMint.bridge_out and asks for its signature (market.sign,
+%% step bridge-out, no ref), which is given only for exactly this amount, from the agent's
+%% own account, to the pinned EnergyMint (eagent_aechain), and the key process agreeing.
+%% What the agent holds is the chain's to check (INSUFFICIENT_BALANCE); where the AVER goes
+%% is the chain's too (to the agent's principal).
+bring_back(Instance, KeyId, #{<<"amount">> := A}) ->
+    maybe
+        {ok, N} ?= positive(A),
+        {ok, #{energy_mint := _}} ?= eagent_chain:pinned(),
+        true ?= market_scope(Instance) orelse {error, no_market_scope},
+        Rec = #{<<"step">> => <<"bridge-out">>, <<"amount">> => integer_to_binary(N)},
+        ok = update(Instance, fun(R) ->
+                 R#{<<"key">> => KeyId,
+                    <<"pending">> => (maps:get(<<"pending">>, R, #{}))#{?BRIDGE_OUT => Rec#{<<"at">> => now_s()}}} end),
+        logger:notice("[market] ~s: its owner asked for a bridge-out of ~b", [Instance, N]),
+        %% queued for the phone like every step eagent asks for (market.step, no ref)
+        Frame = #{<<"type">> => <<"market.step">>, <<"step">> => <<"bridge-out">>,
+                  <<"args">> => #{<<"amount">> => integer_to_binary(N)}},
+        _ = eagent_averato:add_frame(KeyId, <<"market">>, Frame),
+        {ok, Frame}
+    else
+        {ok, _} -> refused(Instance, bring_back, {error, ring_not_served_here});
+        E -> refused(Instance, bring_back, E)
+    end;
+bring_back(Instance, _, _) -> refused(Instance, bring_back, {error, bad_frame}).
+
+positive(A) when is_binary(A) ->
+    case catch binary_to_integer(A) of
+        N when is_integer(N), N > 0 -> {ok, N};
+        _ -> {error, bad_amount}
+    end;
+positive(_) -> {error, bad_amount}.
+
+%% The deal's ring in its step, only when it is not AVER: a step that names no ring is
+%% AVER's, as every step was before v0.4.
+with_ring(D, Rec) ->
+    case maps:get(<<"ring">>, D, <<"AVER">>) of
+        <<"AVER">> -> Rec;
+        R -> Rec#{<<"ring">> => R}
+    end.
 
 %% sign(Instance, MarketSignFrame) -> {ok, MarketSignedFrame} | {error, Why}
 sign(Instance, #{<<"purpose">> := <<"account">>, <<"id">> := Id, <<"text">> := Text} = F) ->
@@ -102,6 +162,22 @@ sign(Instance, #{<<"purpose">> := <<"account">>, <<"id">> := Id, <<"text">> := T
         {ok, #{<<"type">> => <<"market.signed">>, <<"id">> => Id, <<"account">> => A, <<"signature">> => Sig}}
     else
         E -> refused(Instance, account, E)
+    end;
+%% a bridge-out (§9.3): no deal, so no ref; signed only as its owner asked (bring_back/3)
+sign(Instance, #{<<"purpose">> := <<"tx">>, <<"id">> := Id, <<"step">> := <<"bridge-out">>, <<"tx">> := Tx} = F) ->
+    logger:notice("[market] ~s: market.sign (tx, bridge-out)", [Instance]),
+    Pending = maps:get(<<"pending">>, read(Instance), #{}),
+    maybe
+        #{<<"step">> := <<"bridge-out">>, <<"at">> := At} = Rec ?= maps:get(?BRIDGE_OUT, Pending, {error, not_asked_for}),
+        true ?= (now_s() - At =< ?PENDING_S) orelse {error, asked_too_long_ago},
+        {ok, #{signature := Sig, sign_bytes := SB}} ?= eagent_chain:sign_tx(Instance, Tx, maps:remove(<<"at">>, Rec)),
+        true ?= (maps:get(<<"sign_bytes">>, F, SB) =:= SB) orelse {error, other_sign_bytes},
+        {ok, A} ?= eagent_chain:account(Instance),
+        ok = update(Instance, fun(R) -> R#{<<"pending">> => maps:remove(?BRIDGE_OUT, maps:get(<<"pending">>, R, #{}))} end),
+        logger:notice("[market] ~s: signed a bridge-out of ~s", [Instance, maps:get(<<"amount">>, Rec)]),
+        {ok, #{<<"type">> => <<"market.signed">>, <<"id">> => Id, <<"account">> => A, <<"signature">> => Sig}}
+    else
+        E -> refused(Instance, tx, E)
     end;
 sign(Instance, #{<<"purpose">> := <<"tx">>, <<"id">> := Id, <<"ref">> := Ref, <<"step">> := Step, <<"tx">> := Tx} = F) ->
     logger:notice("[market] ~s: market.sign (tx, ~s) for deal ~s", [Instance, Step, Ref]),
@@ -194,10 +270,34 @@ offer_in(Instance, KeyId, #{<<"offer">> := Offer} = F) ->
 offer_in(Instance, _, _) -> refused(Instance, offer, {error, bad_frame}).
 
 terms_ok(#{<<"price">> := P, <<"quantity">> := Q, <<"seller_account">> := <<"ak_", _/binary>>,
-           <<"lock_hours">> := L, <<"category">> := C}) when is_binary(P), is_integer(Q), Q > 0, is_integer(L),
-                                                         L > 0, L =< ?MAX_LOCK_HOURS, is_binary(C) ->
-    case catch binary_to_integer(P) of N when is_integer(N), N > 0 -> ok; _ -> {error, bad_price} end;
+           <<"lock_hours">> := L, <<"category">> := C} = T) when is_binary(P), is_integer(Q), Q > 0, is_integer(L),
+                                                             L > 0, L =< ?MAX_LOCK_HOURS, is_binary(C) ->
+    maybe
+        %% v0.3: a relay is paid in introductions, never in money
+        false ?= is_map_key(<<"relay_fee_max">>, T) andalso {error, a_relay_paid_in_money},
+        ok ?= case maps:get(<<"relay_contacts_max">>, T, null) of
+                  null -> ok;
+                  M when is_integer(M), M >= 1, M =< 50 -> ok;
+                  _ -> {error, bad_relay_contacts_max}
+              end,
+        {ok, _} ?= ring(T),
+        case catch binary_to_integer(P) of N when is_integer(N), N > 0 -> ok; _ -> {error, bad_price} end
+    end;
 terms_ok(_) -> {error, bad_terms}.
+
+%% ring(Terms) -> {ok, <<"AVER">> | <<"AVERa">>} | {error, Why} (formats v0.4): an
+%% offer's ring is in its signed terms, AVER when absent; AVERa only where this node
+%% has the Agent Ring's escrow and token pinned.
+ring(T) ->
+    case maps:get(<<"ring">>, T, <<"AVER">>) of
+        <<"AVER">> -> {ok, <<"AVER">>};
+        <<"AVERa">> ->
+            case eagent_chain:pinned() of
+                {ok, #{escrow_at := _, token_at := _}} -> {ok, <<"AVERa">>};
+                _ -> {error, ring_not_served_here}
+            end;
+        _ -> {error, bad_ring}
+    end.
 
 %% A relay contract: two items over the same statement, one by the seller and
 %% one by the relay, for this offer, in force. -> {ok, null | #{...}}
@@ -209,11 +309,10 @@ relay_in([A, B], Seller, OfferSha, Terms, Now) ->
         [Seller, RelayId, OfferSha, Kind, Value, Until, RelayAcc] ?= Fields,
         true ?= (lists:sort([SA, SB]) =:= lists:sort([Seller, RelayId]) andalso Seller =/= RelayId) orelse {error, relay_signers},
         true ?= (time(Until) > Now) orelse {error, relay_ended},
-        true ?= lists:member(Kind, [<<"bp">>, <<"fixed">>]) orelse {error, relay_fee_kind},
+        ok ?= relay_pay(Kind, Value, maps:get(<<"relay_contacts_max">>, Terms, null)),
         <<"ak_", _/binary>> ?= RelayAcc,
         {ok, #{<<"items">> => [A, B], <<"sha">> => sha(maps:get(<<"statement">>, A)), <<"relay_id">> => RelayId,
-               <<"kind">> => Kind, <<"value">> => Value, <<"account">> => RelayAcc,
-               <<"max">> => maps:get(<<"relay_fee_max">>, Terms, null)}}
+               <<"kind">> => Kind, <<"value">> => Value, <<"account">> => RelayAcc}}
     else
         {ok, _, _} -> {error, relay_statements_differ};
         [_ | _] -> {error, relay_not_for_this_offer};
@@ -225,9 +324,17 @@ relay_in(_, _, _, _, _) -> {error, bad_relay}.
 offers(Instance) -> maps:get(<<"offers">>, read(Instance), #{}).
 purchases(Instance) -> maps:get(<<"purchases">>, read(Instance), #{}).
 
-%% fee(Price, Kind, Value) -> integer: in integers only (formats v0.2 §3).
-fee(Price, <<"bp">>, V) -> (Price * int(V)) div 10000;
-fee(_, <<"fixed">>, V) -> int(V).
+%% A relay's pay (formats v0.3 §3): introductions, a count from 1 to 50 and no more than
+%% the offer allows; v0.2's money (bp, fixed) is refused, never read as a count.
+relay_pay(K, _, _) when K =:= <<"bp">>; K =:= <<"fixed">> -> {error, a_relay_paid_in_money};
+relay_pay(<<"contacts">>, _, null) -> {error, the_offer_takes_no_relay};
+relay_pay(<<"contacts">>, V, Max) ->
+    case catch binary_to_integer(V) of
+        N when is_integer(N), N >= 1, N =< 50, N =< Max -> ok;
+        N when is_integer(N), N > Max -> {error, more_contacts_than_the_offer_allows};
+        _ -> {error, bad_relay_pay}
+    end;
+relay_pay(_, _, _) -> {error, bad_relay_pay}.
 
 %% buy(Instance, OfferSha, Quantity) -> {ok, #{deal_ref, frame}} | {error, Why}
 buy(Instance, OfferSha, Qty) when is_integer(Qty), Qty > 0 ->
@@ -242,6 +349,7 @@ buy(Instance, OfferSha, Qty) when is_integer(Qty), Qty > 0 ->
         true ?= (Qty =< maps:get(<<"quantity">>, Terms)) orelse {error, not_that_many},
         Price = Qty * int(maps:get(<<"price">>, Terms)),
         {ok, Fee, RelaySha} ?= relay_fee(Relay, Price),
+        {ok, Ring} ?= ring(Terms),
         {ok, Budget} ?= budget(Instance),
         ok ?= within(Budget, Price, maps:get(<<"category">>, Terms), Rec, Now),
         {ok, Pub, Priv} = eagent_membership:instance_key(Instance),
@@ -259,7 +367,7 @@ buy(Instance, OfferSha, Qty) when is_integer(Qty), Qty > 0 ->
                  R#{<<"purchases">> => (maps:get(<<"purchases">>, R, #{}))#{Ref => #{
                      <<"statement">> => maps:get(<<"statement">>, Item), <<"offer_sha256">> => OfferSha,
                      <<"seller">> => Seller, <<"price">> => Price, <<"fee">> => Fee, <<"state">> => <<"sent">>,
-                     <<"at">> => Now}}} end),
+                     <<"ring">> => Ring, <<"at">> => Now}}} end),
         _ = eagent_averato:add_frame(KeyId, <<"market">>, Frame),
         {ok, #{deal_ref => Ref, frame => Frame}}
     else
@@ -267,18 +375,10 @@ buy(Instance, OfferSha, Qty) when is_integer(Qty), Qty > 0 ->
     end;
 buy(Instance, _, _) -> refused(Instance, buy, {error, bad_quantity}).
 
+%% The purchase's fee and relay contract: the fee is always 0 (formats v0.3 §4); the
+%% relay is paid in introductions, off the chain.
 relay_fee(null, _) -> {ok, 0, <<"-">>};
-relay_fee(#{<<"kind">> := K, <<"value">> := V, <<"sha">> := Sha} = R, Price) ->
-    Fee = fee(Price, K, V),
-    Max = case maps:get(<<"max">>, R, null) of
-              #{<<"kind">> := MK, <<"value">> := MV} -> fee(Price, MK, MV);
-              _ -> Fee
-          end,
-    if
-        Fee >= Price -> {error, fee_not_below_price};
-        Fee > Max -> {error, fee_above_the_offers_maximum};
-        true -> {ok, Fee, Sha}
-    end.
+relay_fee(#{<<"sha">> := Sha}, _Price) -> {ok, 0, Sha}.
 
 %% The agent's budget, from its own grant (market formats v0.2 §4).
 budget(Instance) ->
@@ -339,7 +439,8 @@ accepted(Instance, Ref, #{<<"statement">> := St, <<"seller">> := Seller, <<"offe
                                           <<"relay_account">> => case Relay of null -> null; _ -> maps:get(<<"account">>, Relay) end,
                                           <<"price">> => integer_to_binary(maps:get(<<"price">>, P)),
                                           <<"fee">> => integer_to_binary(maps:get(<<"fee">>, P)),
-                                          <<"lock_ms">> => Lock}),
+                                          <<"lock_ms">> => Lock,
+                                          <<"ring">> => maps:get(<<"ring">>, P, <<"AVER">>)}),
         {ok, StepFrame} ?= want_step(Instance, Ref, <<"open">>, #{}),
         _ = eagent_averato:add_frame(maps:get(<<"key">>, Rec), <<"market">>, StepFrame),
         {ok, accepted}
@@ -417,8 +518,9 @@ purchase_in(Instance, KeyId, #{<<"item">> := P} = F) ->
         true ?= (Qty >= 1 andalso Qty =< Left) orelse {error, not_that_many},
         Price = Qty * int(maps:get(<<"price">>, Terms)),
         true ?= (binary_to_integer(PriceB) =:= Price) orelse {error, another_price},
-        {ok, Fee, RelayAcc} ?= seller_relay(RelaySha, maps:get(<<"relay">>, F, null), Me, OfferSha, Price, Terms, Now),
-        true ?= (binary_to_integer(FeeB) =:= Fee) orelse {error, another_fee},
+        true ?= (FeeB =:= <<"0">>) orelse {error, a_relay_paid_in_money},
+        {ok, _Fee, RelayAcc} ?= seller_relay(RelaySha, maps:get(<<"relay">>, F, null), Me, OfferSha, Price, Terms, Now),
+        {ok, Ring} ?= ring(Terms),
         true ?= (binary_to_integer(LockB) =:= maps:get(<<"lock_hours">>, Terms) * 3600000) orelse {error, another_lock},
         true ?= (re:run(Pid, <<"^[0-9a-f]{32}$">>) =/= nomatch) orelse {error, bad_purchase_id},
         true ?= (abs(time(Issued) - Now) =< 3600) orelse {error, issued_at},
@@ -427,7 +529,8 @@ purchase_in(Instance, KeyId, #{<<"item">> := P} = F) ->
         {ok, Counter} ?= eagent_membership:item(<<"fvllmp-market-purchase">>, tl(Head) ++ [Ref], Priv, Pub),
         {ok, #{ref => Ref, counter => Counter, qty => Qty, offer => OfferSha, left => Left,
                deal => #{<<"role">> => <<"seller">>, <<"seller_account">> => maps:get(<<"seller_account">>, Terms),
-                         <<"relay_account">> => RelayAcc, <<"price">> => PriceB, <<"fee">> => FeeB, <<"lock_ms">> => LockB}}}
+                         <<"relay_account">> => RelayAcc, <<"price">> => PriceB, <<"fee">> => FeeB, <<"lock_ms">> => LockB,
+                         <<"ring">> => Ring}}}
     end,
     Ref0 = maps:get(<<"ref">>, F, null),
     case Checked of
@@ -451,7 +554,7 @@ why(W) when is_atom(W) -> atom_to_binary(W);
 why(W) -> iolist_to_binary(io_lib:format("~0p", [W])).
 
 %% A relayed purchase: the relay contract the frame carries is ours with that
-%% relay, for this offer, in force, the one the purchase names; the fee from it.
+%% relay, for this offer, in force, the one the purchase names (its pay: introductions).
 seller_relay(<<"-">>, null, _, _, _, _, _) -> {ok, 0, null};
 seller_relay(<<"-">>, _, _, _, _, _, _) -> {error, relay_not_named};
 seller_relay(_, null, _, _, _, _, _) -> {error, relay_contract_missing};
@@ -546,7 +649,8 @@ same_deal(D, C) ->
 %% next_step(Role, Chain, NowMs) -> none | <<"pay">> | <<"settle">>: only
 %% what the rules decide without anyone's judgement.
 next_step(<<"buyer">>, #{<<"state">> := <<"opened">>, <<"paid">> := false}, _) -> <<"pay">>;
-next_step(<<"seller">>, #{<<"state">> := <<"opened">>, <<"bonded">> := false, <<"relay">> := R}, _) when R =/= null -> <<"pay">>;
+next_step(<<"seller">>, #{<<"state">> := <<"opened">>, <<"bonded">> := false, <<"relay">> := R, <<"fee">> := F}, _)
+  when R =/= null, F =/= <<"0">>, F =/= 0 -> <<"pay">>;
 next_step(_, #{<<"state">> := <<"held">>, <<"disputed">> := false, <<"lock_until">> := L}, Now) when is_integer(L), Now > L -> <<"settle">>;
 next_step(_, #{<<"state">> := <<"held">>, <<"disputed">> := true, <<"dispute_until">> := U}, Now) when is_integer(U), Now > U -> <<"settle">>;
 next_step(_, _, _) -> none.
@@ -564,7 +668,10 @@ ask(Instance, KeyId, Ref, Step, Rec) ->
 
 ask_now(Instance, KeyId, Ref, Step) ->
     case want_step(Instance, Ref, Step, #{}) of
-        {ok, Frame} -> _ = eagent_averato:add_frame(KeyId, <<"market">>, Frame), {ok, Step};
+        {ok, Frame} ->
+            _ = eagent_averato:add_frame(KeyId, <<"market">>, Frame),
+            logger:notice("[market] ~s: asked for ~s on deal ~s", [Instance, Step, Ref]),
+            {ok, Step};
         E -> E
     end.
 
@@ -597,7 +704,8 @@ decide(Instance, Ref, What) ->
 %% pay again: the buyer the price of an opened, unpaid deal; a relayed sale's
 %% seller its bond (e.g. after INSUFFICIENT_BALANCE, once funded)
 allowed(<<"pay">>, <<"buyer">>, #{<<"state">> := <<"opened">>, <<"paid">> := false}, _) -> {ok, <<"pay">>, #{}};
-allowed(<<"pay">>, <<"seller">>, #{<<"state">> := <<"opened">>, <<"bonded">> := false, <<"relay">> := R}, _) when R =/= null ->
+allowed(<<"pay">>, <<"seller">>, #{<<"state">> := <<"opened">>, <<"bonded">> := false, <<"relay">> := R, <<"fee">> := F}, _)
+  when R =/= null, F =/= <<"0">>, F =/= 0 ->
     {ok, <<"pay">>, #{}};
 allowed(<<"pay">>, _, #{<<"state">> := S}, _) -> {error, {nothing_to_pay, S}};
 %% open again: the buyer, before the deal is on the chain (e.g. a signature

@@ -358,6 +358,14 @@ group_event(<<"market.deal">>, #{instance := I, id := KeyId}, _Conv, In, Cors, R
 group_event(<<"market.answer">>, #{instance := I}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:answer_in(I, In)),
     json(200, #{replies => []}, Cors, Req);
+%% Version 2.3 §9.3, bridge-out: the owner (over the paired channel) asks for part of the
+%% agent's AVERa back as AVER; the step is kept, and the phone is asked to prepare it
+%% (market.step, queued in "market" as every step is: the companion sends a reply's
+%% frames only when they are market.signed). The signature then comes only for exactly
+%% that amount (market.sign).
+group_event(<<"market.bring-back">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+    _ = (catch eagent_market:bring_back(I, KeyId, In)),
+    json(200, #{replies => []}, Cors, Req);
 group_event(<<"market.sign">>, #{instance := I}, _Conv, In, Cors, Req) ->
     case catch eagent_market:sign(I, In) of
         {ok, Frame} -> json(200, #{replies => [], frames => [Frame]}, Cors, Req);

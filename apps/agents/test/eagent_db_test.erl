@@ -84,4 +84,19 @@ store(Dir) ->
     {ok, _} = file:copy(Backup, Restore),
     start(),
     ?assertEqual(2, eagent_db:count(?TAB)),
-    ?assert(filelib:is_regular(Restore ++ "d")).
+    ?assert(filelib:is_regular(Restore ++ "d")),
+
+    %% a table kept as a file although the store runs (device_metrics): its rows
+    %% move from the store to the file once, the store's copy is dropped
+    File = filename:join(Dir, atom_to_list(?TAB) ++ ".ets"),
+    ?assertNot(filelib:is_regular(File)),
+    migrated = ets_snapshot:restore(?TAB, Dir, fun create/0, #{store => file}),
+    ?assertEqual(2, ets:info(?TAB, size)),
+    ?assert(filelib:is_regular(File)),
+    ?assertNot(lists:member(db_eagent_db_test_tab, mnesia:system_info(tables))),
+    ets:insert(?TAB, {<<"f">>, #{n => 6}}),
+    ok = ets_snapshot:save([?TAB], Dir, #{store => file}),
+    ?assertNot(lists:member(db_eagent_db_test_tab, mnesia:system_info(tables))),
+    ets:delete(?TAB),
+    loaded = ets_snapshot:restore(?TAB, Dir, fun create/0, #{store => file}),
+    ?assertEqual(3, ets:info(?TAB, size)).
