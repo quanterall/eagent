@@ -43,7 +43,7 @@ setup() ->
     meck:new(nova_auth, [passthrough, no_link]),
     Routes = [{"/.well-known/agent-card.json", a2a_handler, []}, {"/a2a", a2a_handler, []},
               {"/a2a/:id", a2a_handler, []}, {"/a2a/:id/.well-known/agent-card.json", a2a_handler, []},
-              {"/averato-agent/v1/agents/:agent/a2a", a2a_handler, net}],
+              {"/averato-agent/v1/agents/:agent/a2a", a2a_handler, {network, eagent_a2a_net}}],
     {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
                                  #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])}}),
     Dir.

@@ -23,7 +23,8 @@ init(Req0, State) ->
                         {_, #{prefix := P}} -> Opts0#{instance => {prefix, P}};
                         _ -> Opts0
                     end,
-                    reply(200, eagent_stats:summary(Opts), Req0);
+                    %% with the metric store's series against its cap (device_metrics)
+                    reply(200, (eagent_stats:summary(Opts))#{metric_series => catch_status()}, Req0);
                 false ->
                     reply(400, #{error => <<"window: 1h, 24h, 7d or 30d">>}, Req0)
             end;
@@ -35,3 +36,9 @@ init(Req0, State) ->
 reply(Status, Body, Req) ->
     cowboy_req:reply(Status, #{<<"content-type">> => <<"application/json">>,
                                <<"cache-control">> => <<"no-store">>}, jsx:encode(Body), Req).
+
+catch_status() ->
+    case catch device_metrics:series_status() of
+        M when is_map(M) -> M;
+        _ -> null
+    end.

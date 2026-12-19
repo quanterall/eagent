@@ -443,14 +443,14 @@ market_tools(#{dir := T}) ->
                                             <<"tools">> => [<<"market_offers">>, <<"market_buy">>]}),
     put(eagent_agent_id, <<"profile-buyer-agent">>),
     try
-        {ok, #{<<"offers">> := Os}} = eagent_owner_tools:tool(market_offers, #{}),
+        {ok, #{<<"offers">> := Os}} = eagent_market_tools:tool(market_offers, #{}),
         [#{<<"offer">> := Bread, <<"price_aver">> := 2.5, <<"via_relay">> := true}] = [O || #{<<"category">> := <<"food">>} = O <- Os],
         %% 7.5 AVER accepted earlier (the declined one doesn't count): one more loaf reaches the period's 10 exactly
-        {ok, #{<<"sent">> := true, <<"deal_ref">> := _}} = eagent_owner_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 1}),
+        {ok, #{<<"sent">> := true, <<"deal_ref">> := _}} = eagent_market_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 1}),
         %% then the period is spent: refused, with the reason
-        {error, E} = eagent_owner_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 1}),
+        {error, E} = eagent_market_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 1}),
         ?assertNotEqual(nomatch, binary:match(E, <<"above_per_period">>)),
-        {error, _} = eagent_owner_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 0})
+        {error, _} = eagent_market_tools:tool(market_buy, #{<<"offer">> => Bread, <<"quantity">> => 0})
     after
         erase(eagent_agent_id), [catch gen_server:stop(N) || N <- [device_profiles, agent_tools]],
         os:unsetenv("AGENTS_PROFILES_DIR")

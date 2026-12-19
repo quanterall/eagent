@@ -10,7 +10,8 @@
 %% ts: epoch milliseconds, epoch seconds, or an RFC 3339 string.
 %%
 %% Bounded memory (agents app env, defaults in brackets):
-%%   metrics_max_series            [10000]   new series beyond this refused
+%%   metrics_max_series            [10000]   new series beyond this refused (counted, warned at most once a
+%%                                           minute, series_status/0): size it as owners x their metrics
 %%   metrics_max_samples           [10000]   per series; oldest dropped
 %%   metrics_retention_ms     [604800000]    7 days; older samples dropped
 %%   metrics_store                 [file]    file: snapshots as files even when eagent's
@@ -32,7 +33,7 @@
 -module(device_metrics).
 -behaviour(gen_server).
 
--export([known_device/1]).
+-export([known_device/1, series_status/0]).
 -export([start_link/0,
          record/3, ingest_json/2, parse_payload/1,
          list_devices/0, list_metrics/1, recent/3, summary/3,
@@ -272,12 +273,40 @@ store(Dev, Name, Value, Ts, Seq) ->
                 false -> {error, invalid_metric_name};
                 true when IsNew ->
                     case ets:info(?SERIES, size) >= max_series() of
-                        true  -> {error, too_many_series};
+                        true  -> refused_series(), {error, too_many_series};
                         false -> insert(Key, Value, Ts, Seq)
                     end;
                 true -> insert(Key, Value, Ts, Seq)
             end
     end.
+
+%% A new series refused at the cap (metrics_max_series): counted, in the log at most once a
+%% minute, and in Prometheus; a node's owners times their metrics must fit under the cap.
+refused_series() ->
+    C = refusals(),
+    counters:add(C, 1, 1),
+    Now = erlang:monotonic_time(millisecond),
+    Last = counters:get(C, 2),
+    _ = catch eagent_metrics:inc(eagent_metric_series_refused_total, []),
+    case Last =:= 0 orelse Now - Last >= 60_000 of
+        true ->
+            counters:put(C, 2, Now),
+            logger:warning("[device_metrics] new series refused: ~b series held, the cap metrics_max_series is ~b "
+                           "(~b refused so far); raise it to the node's owners times their metrics",
+                           [ets:info(?SERIES, size), max_series(), counters:get(C, 1)]);
+        false -> ok
+    end.
+
+refusals() ->
+    case persistent_term:get({?MODULE, refusals}, undefined) of
+        undefined -> C = counters:new(2, []), persistent_term:put({?MODULE, refusals}, C), C;
+        C -> C
+    end.
+
+%% The series held, the cap, and how many new series it has refused: for the dashboard.
+series_status() ->
+    #{series => case ets:info(?SERIES, size) of undefined -> 0; N -> N end,
+      max_series => max_series(), refused => counters:get(refusals(), 1)}.
 
 insert({Dev, Name} = Key, Value, Ts, Seq) ->
     ets:insert(?SAMPLES, {{Dev, Name, Ts, Seq}, Value}),

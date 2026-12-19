@@ -46,7 +46,8 @@ emit(Type, Inst, Data) when is_binary(Type), is_binary(Inst), is_map(Data) ->
     _ = catch eagent_webhooks:notify(Event),
     _ = catch mqtt_team_bridge:publish_event(Event),
     _ = catch eagent_notify:event(Event),
-    _ = catch eagent_averato:event(Event),
+    %% the domains' (eagent_ext: the Averato Messenger's, ...)
+    _ = [catch M:F(Event) || {M, F} <- eagent_ext:event_handlers()],
     case whereis(mqtt_client) of
         undefined -> ok;
         _ -> _ = catch mqtt_client:publish(<<"eagent/events/", Inst/binary>>, iolist_to_binary(json:encode(Event)), 1)

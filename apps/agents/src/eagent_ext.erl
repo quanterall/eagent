@@ -1,0 +1,117 @@
+-module(eagent_ext).
+-include_lib("agents/include/agent_logging.hrl").
+-export([load/0, register/1, modules/0]).
+-export([tools/0, tool/1, approval_kind/1, profile_sections/0, routes/0, public_prefixes/0, client_paths/0,
+         children/0, event_handlers/0, notify_channel/1, public_tools/0]).
+
+%% eAgent's extension points: what a domain brings to the core, so that the core names
+%% none of them. A domain (commerce, the market, the Averato network, a security
+%% product's own) is a module with the behaviour below; the core asks this registry,
+%% never the domain.
+%%
+%% An extension module is listed in the app env `agents`, `extensions`, or registered at
+%% run time (register/1). A listed module that is not in the release (its app left out)
+%% is skipped, with a line in the log: a release has the domains it includes.
+%%
+%% extension() returns a map, each key optional:
+%%   tools            [{Name :: atom(), Schema :: map(), Run :: {M, F}}]: a tool for the
+%%                    instances, its schema in the built-in tools' form; M:F(Name, Args)
+%%                    runs it, in the caller
+%%   approval_kinds   [{Kind :: binary(), Module}]: an approval of that kind, decided:
+%%                    Module:approved(Action) -> {Status, Out}, Module:rejected(Action)
+%%   profile_sections [{Section :: binary(), {M, F}, Description :: binary()}]: a profile's
+%%                    section, valid when M:F(Value) is true (as the built-in sections);
+%%                    Description says what it takes, for the refusal
+%%   routes           [{Path, Handler, Opts}]: web routes, matched before the core's
+%%   public_prefixes  [binary()]: paths that need no token (the handler checks its own)
+%%   client_paths     [{[binary()], [Method :: binary()]}]: paths, as their first segments,
+%%                    a client token may use with those methods (its own instances only:
+%%                    the handler keeps to its prefix)
+%%   children         [supervisor:child_spec()]: started under agents' supervisor
+%%   public_tools     [Name :: binary()]: its tools that a public chat may use (they only read
+%%                    and reach no person)
+%%   event_handlers   [{M, F}]: M:F(Event) for every event eAgent emits (eagent_events),
+%%                    in the emitter's process: keep it short, or hand it on
+%%   notify_channels  [{Channel :: atom(), {M, F}}]: where a follow-up's answer goes when
+%%                    its notify is {Channel, ...}: M:F(Notify, Answer) (eagent_followups)
+%%
+%% Routes and children are read when the node starts; tools, approval kinds and profile
+%% sections may also be registered later (register/1).
+
+-callback extension() -> map().
+
+-define(KEY, {?MODULE, registry}).
+-define(DEFAULT, [eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_sandbox, eagent_ext_ncm]).
+
+%% The listed extensions, read once (agent_sup, before its children).
+load() ->
+    persistent_term:put(?KEY, #{modules => [], map => #{}}),
+    lists:foreach(fun register/1, application:get_env(agents, extensions, ?DEFAULT)),
+    ok.
+
+%% One extension more: its tools, approval kinds and profile sections take effect at
+%% once; routes and children only when the node starts again.
+register(Mod) ->
+    _ = code:ensure_loaded(Mod),
+    case erlang:function_exported(Mod, extension, 0) of
+        false ->
+            ?LOG_NOTICE("[ext] ~p is not in this release: skipped", [Mod]),
+            {error, not_loaded};
+        true ->
+            #{modules := Ms, map := M} = registry(),
+            case lists:member(Mod, Ms) of
+                true -> ok;
+                false ->
+                    E = Mod:extension(),
+                    persistent_term:put(?KEY, #{modules => Ms ++ [Mod],
+                                                map => maps:merge_with(fun(_, A, B) -> A ++ B end, M, E)}),
+                    ?LOG_INFO("[ext] ~p: ~p", [Mod, maps:keys(E)]),
+                    ok
+            end
+    end.
+
+modules() -> maps:get(modules, registry()).
+
+tools() -> part(tools).
+
+%% The registered tool of that name: {Schema, {M, F}}, or none.
+tool(Name) ->
+    N = to_atom(Name),
+    case [{S, R} || {T, S, R} <- tools(), T =:= N] of
+        [X | _] -> X;
+        [] -> none
+    end.
+
+%% The module that carries out a decided approval of that kind, or none.
+approval_kind(Kind) ->
+    case lists:keyfind(Kind, 1, part(approval_kinds)) of
+        {_, Mod} -> Mod;
+        false -> none
+    end.
+
+profile_sections() -> part(profile_sections).
+routes() -> part(routes).
+public_prefixes() -> part(public_prefixes).
+client_paths() -> part(client_paths).
+children() -> part(children).
+event_handlers() -> part(event_handlers).
+public_tools() -> part(public_tools).
+
+%% The handler of a follow-up's notify channel, or none.
+notify_channel(Channel) ->
+    case lists:keyfind(Channel, 1, part(notify_channels)) of
+        {_, MF} -> MF;
+        false -> none
+    end.
+
+part(K) -> maps:get(K, maps:get(map, registry()), []).
+
+registry() ->
+    case persistent_term:get(?KEY, undefined) of
+        undefined -> load(), persistent_term:get(?KEY);
+        R -> R
+    end.
+
+to_atom(N) when is_atom(N) -> N;
+to_atom(N) when is_binary(N) ->
+    try binary_to_existing_atom(N) catch error:badarg -> undefined end.

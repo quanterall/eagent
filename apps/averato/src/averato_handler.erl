@@ -139,63 +139,68 @@ init(Req0, public_profile_admin) ->
     end,
     {ok, Req, public_profile_admin};
 init(Req0, market_admin) ->
-    %% the owner: the offers forwarded to the agent, its purchases, and buying
-    %% one (eagent_market:buy/3, within the agent's grant and budget)
-    Id = cowboy_req:binding(id, Req0),
-    Req = case {cowboy_req:method(Req0), cowboy_req:binding(what, Req0)} of
-        {<<"GET">>, undefined} ->
-            Offers = maps:fold(fun(Sha, #{<<"offer">> := #{<<"body">> := T}} = O, A) ->
-                                   [#{offer_sha256 => Sha, terms => T, from_name => maps:get(<<"from_name">>, O, null),
-                                      via => case maps:get(<<"relay">>, O, null) of null -> null; R -> maps:get(<<"relay_id">>, R) end}
-                                    | A] end, [], catch_map(fun() -> eagent_market:offers(Id) end)),
-            json(200, #{offers => Offers, purchases => catch_map(fun() -> eagent_market:purchases(Id) end),
-                        deals => catch_map(fun() -> eagent_market:deals(Id) end)}, Req0);
-        {<<"POST">>, <<"decide">>} ->
-            %% the owner's judgement on one of the agent's deals
-            case cowboy_req:read_body(Req0, #{length => 10000}) of
-                {ok, Body, R1} ->
-                    case catch json:decode(Body) of
-                        #{<<"deal">> := Ref, <<"decision">> := W} when is_binary(Ref), is_binary(W) ->
-                            case catch eagent_market:decide(Id, Ref, W) of
-                                {ok, Step} -> json(200, #{asked => Step}, R1);
-                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
-                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+    %% the market is a domain of its own (app market): without it, no market routes
+    case market_served() of
+        false -> {ok, json(404, #{error => <<"the market is not in this release">>}, Req0), market_admin};
+        true ->
+            %% the owner: the offers forwarded to the agent, its purchases, and buying
+            %% one (eagent_market:buy/3, within the agent's grant and budget)
+            Id = cowboy_req:binding(id, Req0),
+            Req = case {cowboy_req:method(Req0), cowboy_req:binding(what, Req0)} of
+                {<<"GET">>, undefined} ->
+                    Offers = maps:fold(fun(Sha, #{<<"offer">> := #{<<"body">> := T}} = O, A) ->
+                                           [#{offer_sha256 => Sha, terms => T, from_name => maps:get(<<"from_name">>, O, null),
+                                              via => case maps:get(<<"relay">>, O, null) of null -> null; R -> maps:get(<<"relay_id">>, R) end}
+                                            | A] end, [], catch_map(fun() -> eagent_market:offers(Id) end)),
+                    json(200, #{offers => Offers, purchases => catch_map(fun() -> eagent_market:purchases(Id) end),
+                                deals => catch_map(fun() -> eagent_market:deals(Id) end)}, Req0);
+                {<<"POST">>, <<"decide">>} ->
+                    %% the owner's judgement on one of the agent's deals
+                    case cowboy_req:read_body(Req0, #{length => 10000}) of
+                        {ok, Body, R1} ->
+                            case catch json:decode(Body) of
+                                #{<<"deal">> := Ref, <<"decision">> := W} when is_binary(Ref), is_binary(W) ->
+                                    case catch eagent_market:decide(Id, Ref, W) of
+                                        {ok, Step} -> json(200, #{asked => Step}, R1);
+                                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                        Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                                    end;
+                                _ -> json(400, #{error => <<"deal and decision (release, refund, dispute, cancel)">>}, R1)
                             end;
-                        _ -> json(400, #{error => <<"deal and decision (release, refund, dispute, cancel)">>}, R1)
+                        {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
                     end;
-                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
-            end;
-        {<<"POST">>, <<"sell">>} ->
-            case cowboy_req:read_body(Req0, #{length => 20000}) of
-                {ok, Body, R1} ->
-                    case catch json:decode(Body) of
-                        #{<<"terms">> := T, <<"days">> := D} when is_map(T), is_integer(D) ->
-                            case catch eagent_market:sell(Id, T, D) of
-                                {ok, #{offer_sha256 := Sha}} -> json(200, #{sent => true, offer_sha256 => Sha}, R1);
-                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
-                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                {<<"POST">>, <<"sell">>} ->
+                    case cowboy_req:read_body(Req0, #{length => 20000}) of
+                        {ok, Body, R1} ->
+                            case catch json:decode(Body) of
+                                #{<<"terms">> := T, <<"days">> := D} when is_map(T), is_integer(D) ->
+                                    case catch eagent_market:sell(Id, T, D) of
+                                        {ok, #{offer_sha256 := Sha}} -> json(200, #{sent => true, offer_sha256 => Sha}, R1);
+                                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                        Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                                    end;
+                                _ -> json(400, #{error => <<"terms and days">>}, R1)
                             end;
-                        _ -> json(400, #{error => <<"terms and days">>}, R1)
+                        {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
                     end;
-                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
-            end;
-        {<<"POST">>, <<"buy">>} ->
-            case cowboy_req:read_body(Req0, #{length => 10000}) of
-                {ok, Body, R1} ->
-                    case catch json:decode(Body) of
-                        #{<<"offer_sha256">> := Sha, <<"quantity">> := Q} when is_binary(Sha), is_integer(Q) ->
-                            case catch eagent_market:buy(Id, Sha, Q) of
-                                {ok, #{deal_ref := Ref}} -> json(200, #{sent => true, deal_ref => Ref}, R1);
-                                {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
-                                Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                {<<"POST">>, <<"buy">>} ->
+                    case cowboy_req:read_body(Req0, #{length => 10000}) of
+                        {ok, Body, R1} ->
+                            case catch json:decode(Body) of
+                                #{<<"offer_sha256">> := Sha, <<"quantity">> := Q} when is_binary(Sha), is_integer(Q) ->
+                                    case catch eagent_market:buy(Id, Sha, Q) of
+                                        {ok, #{deal_ref := Ref}} -> json(200, #{sent => true, deal_ref => Ref}, R1);
+                                        {error, Why} -> json(400, #{error => iolist_to_binary(io_lib:format("~0p", [Why]))}, R1);
+                                        Other -> json(500, #{error => iolist_to_binary(io_lib:format("~0p", [Other]))}, R1)
+                                    end;
+                                _ -> json(400, #{error => <<"offer_sha256 and quantity">>}, R1)
                             end;
-                        _ -> json(400, #{error => <<"offer_sha256 and quantity">>}, R1)
+                        {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
                     end;
-                {more, _, R1} -> json(413, #{error => <<"too large">>}, R1)
-            end;
-        _ -> json(405, #{error => <<"method not allowed">>}, Req0)
-    end,
-    {ok, Req, market_admin};
+                _ -> json(405, #{error => <<"method not allowed">>}, Req0)
+            end,
+            {ok, Req, market_admin}
+    end;
 init(Req0, publication_admin) ->
     %% what the owner hands to an index (formats v0.2 §2.6); eagent itself
     %% sends nothing anywhere
@@ -346,16 +351,28 @@ group_event(<<"decision">>, #{id := KeyId}, Conv, #{<<"proposal">> := ApprId, <<
 %% Version 2.3 §9.1: an offer the owner forwarded, and a seller's answer to
 %% the agent's purchase; checked and kept by eagent_market (a refusal is in
 %% the agent's log). Their follow-ups go out as frames in "market".
-group_event(<<"market.offer">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+%% The market is a domain of its own (app market): a node without it refuses its frames.
+group_event(<<"market.", _/binary>> = T, Ctx, Conv, In, Cors, Req) ->
+    case market_served() of
+        true -> market_event(T, Ctx, Conv, In, Cors, Req);
+        false ->
+            logger:warning("[averato] ~s: a ~s frame refused: the market is not in this release",
+                           [maps:get(instance, Ctx, <<"?">>), T]),
+            json(200, #{replies => []}, Cors, Req)
+    end;
+group_event(_, _, _, _, Cors, Req) ->
+    err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req).
+
+market_event(<<"market.offer">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:offer_in(I, KeyId, In)),
     json(200, #{replies => []}, Cors, Req);
-group_event(<<"market.purchase-in">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+market_event(<<"market.purchase-in">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:purchase_in(I, KeyId, In)),
     json(200, #{replies => []}, Cors, Req);
-group_event(<<"market.deal">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+market_event(<<"market.deal">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:deal_in(I, KeyId, In)),
     json(200, #{replies => []}, Cors, Req);
-group_event(<<"market.answer">>, #{instance := I}, _Conv, In, Cors, Req) ->
+market_event(<<"market.answer">>, #{instance := I}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:answer_in(I, In)),
     json(200, #{replies => []}, Cors, Req);
 %% Version 2.3 §9.3, bridge-out: the owner (over the paired channel) asks for part of the
@@ -363,10 +380,10 @@ group_event(<<"market.answer">>, #{instance := I}, _Conv, In, Cors, Req) ->
 %% (market.step, queued in "market" as every step is: the companion sends a reply's
 %% frames only when they are market.signed). The signature then comes only for exactly
 %% that amount (market.sign).
-group_event(<<"market.bring-back">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
+market_event(<<"market.bring-back">>, #{instance := I, id := KeyId}, _Conv, In, Cors, Req) ->
     _ = (catch eagent_market:bring_back(I, KeyId, In)),
     json(200, #{replies => []}, Cors, Req);
-group_event(<<"market.sign">>, #{instance := I}, _Conv, In, Cors, Req) ->
+market_event(<<"market.sign">>, #{instance := I}, _Conv, In, Cors, Req) ->
     case catch eagent_market:sign(I, In) of
         {ok, Frame} -> json(200, #{replies => [], frames => [Frame]}, Cors, Req);
         {error, _} -> json(200, #{replies => [], frames => []}, Cors, Req);
@@ -374,8 +391,15 @@ group_event(<<"market.sign">>, #{instance := I}, _Conv, In, Cors, Req) ->
             logger:error("[market] ~s: market.sign failed: ~0p", [I, Crash]),
             json(200, #{replies => [], frames => []}, Cors, Req)
     end;
-group_event(_, _, _, _, Cors, Req) ->
+market_event(_, _, _, _, Cors, Req) ->
     err(400, <<"bad_message">>, <<"The message could not be read.">>, Cors, Req).
+
+%% Is the market (app market) in this release?
+market_served() ->
+    case code:ensure_loaded(eagent_market) of
+        {module, _} -> true;
+        _ -> false
+    end.
 
 from_of(In) -> maps:get(<<"from">>, In, #{}).
 

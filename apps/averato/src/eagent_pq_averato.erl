@@ -5,7 +5,7 @@
 %% this backend never signs in the Erlang VM.
 -module(eagent_pq_averato).
 -behaviour(eagent_pq).
--export([keygen/0, sign/3, verify/4]).
+-export([keygen/0, sign/3, verify/4, keygen_held/2, sign_held/2]).
 
 %% Keys are made with a name, in the key process: eagent_sig:keygen/2.
 keygen() -> {error, use_keygen_with_a_name}.
@@ -17,3 +17,8 @@ verify(Msg, Ctx, Sig, Pub) ->
     try averato_pq:mldsa_verify(Pub, Msg, Ctx, Sig)
     catch error:_ -> {error, no_ml_dsa}
     end.
+
+%% Keys held by Averato's key process (eagent_keyd): made there under a name, and both
+%% signatures made there; eagent_sig keeps them as {keyd, Name}.
+keygen_held(Alg, Name) -> eagent_keyd:new(Name, Alg).
+sign_held(Name, Msg) -> eagent_keyd:sign(Name, Msg).

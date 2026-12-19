@@ -34,6 +34,7 @@ ci:
 	rebar3 as test,ci ct $(CT_ARGS)
 	rebar3 compile
 	ci/smoke.sh
+	ci/core_release.sh
 
 ## Start the node (run.sh, what was built) and check that it serves
 smoke: compile

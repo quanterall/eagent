@@ -6,7 +6,8 @@
     {applications, [
         kernel, stdlib, inets, ssl, crypto,
         ranch, cowlib, cowboy, jsx, thoas,
-        models, agents, vecstore, stem, mqtt_bridge, sandbox, ncm
+        %% the MQTT bridge, the sandbox and NCM are optional: a release may leave them out
+        models, agents, vecstore, stem
     ]},
     {env, [
         {port,              8080},

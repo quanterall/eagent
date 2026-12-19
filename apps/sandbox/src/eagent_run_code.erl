@@ -15,11 +15,14 @@
 %% An instance gets the tool by listing run_code in its profile's tools.
 -module(eagent_run_code).
 
--export([tool/1, tool_schema/0]).
+-export([tool/2, tool/1, tool_schema/0]).
 
 -define(MAX_CODE, 64 * 1024).
 -define(MAX_REPLY, 8000).
 -define(LANGS, [<<"python">>, <<"erlang">>, <<"elixir">>, <<"lua">>, <<"shell">>]).
+
+%% As an extension's tool (eagent_ext_sandbox): M:F(Name, Args).
+tool(run_code, Args) -> tool(Args).
 
 tool_schema() ->
     #{<<"name">> => <<"run_code">>,

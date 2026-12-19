@@ -36,7 +36,11 @@ run(prove, In, Req) ->
     end;
 run(run_code, In, Req) ->
     put(eagent_agent_id, <<"direct">>),
-    answer(eagent_run_code:tool(maps:with([<<"language">>, <<"code">>], In)), Req).
+    %% the sandbox's tool (eagent_ext_sandbox), when the release has it
+    case eagent_ext:tool(run_code) of
+        {_, {M, F}} -> answer(M:F(run_code, maps:with([<<"language">>, <<"code">>], In)), Req);
+        none -> answer({error, <<"the sandbox is not in this release">>}, Req)
+    end.
 
 answer({ok, Out}, Req) -> reply(200, Out, Req);
 answer({error, Msg}, Req) -> reply(400, #{error => Msg}, Req).

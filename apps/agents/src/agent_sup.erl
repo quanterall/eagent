@@ -10,6 +10,7 @@ start_link() ->
     supervisor:start_link({local, ?MODULE}, ?MODULE, []).
 
 init([]) ->
+    ok = eagent_ext:load(),
     SupFlags = #{
         strategy  => one_for_one,
         intensity => 10,
@@ -49,21 +50,6 @@ init([]) ->
           type => worker, modules => [eagent_docs]},
 
         %% knowledge triples, beside the documents (the paper's semantic memory)
-        %% the key process, only with the averato_pq backend (eagent_keyd)
-        %% and the revocation feeds this node holds (eagent_revocations)
-        [[#{id => eagent_keyd, start => {eagent_keyd, start_link, []},
-            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_keyd]},
-          #{id => eagent_revocations, start => {eagent_revocations, start_link, []},
-            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_revocations]},
-          %% agent to agent in the network: sessions, nonces, callers checked
-          #{id => eagent_a2a_net, start => {eagent_a2a_net, start_link, []},
-            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_a2a_net]},
-          %% what in a membership runs out: the owner told in time
-          #{id => eagent_upkeep, start => {eagent_upkeep, start_link, []},
-            restart => permanent, shutdown => 5000, type => worker, modules => [eagent_upkeep]}]
-         || application:get_env(agents, pq_backend, eagent_pq_none) =:= eagent_pq_averato],
-        #{id => eagent_averato, start => {eagent_averato, start_link, []},
-          restart => permanent, shutdown => 5000, type => worker, modules => [eagent_averato]},
         #{id => eagent_triples, start => {eagent_triples, start_link, []},
           restart => permanent, shutdown => 5000, type => worker, modules => [eagent_triples]},
 
@@ -102,9 +88,6 @@ init([]) ->
           start => {eagent_approvals, start_link, []},
           restart => permanent, shutdown => 5000,
           type => worker, modules => [eagent_approvals]},
-        %% what instances sell and buy (eagent_commerce)
-        #{id => eagent_commerce, start => {eagent_commerce, start_link, []},
-          restart => permanent, shutdown => 5000, type => worker, modules => [eagent_commerce]},
 
         %% proactive monitoring: checks each instance on a schedule
         #{id => eagent_monitor,
@@ -184,4 +167,6 @@ init([]) ->
           type => worker, modules => [llm_selector]}
     ],
 
-    {ok, {SupFlags, lists:flatten(ChildSpecs)}}.
+    %% the domains' processes (eagent_ext: the Averato network's, commerce's, ...): the core
+    %% names none of them, and starts those the release has, after its own
+    {ok, {SupFlags, lists:flatten(ChildSpecs) ++ eagent_ext:children()}}.

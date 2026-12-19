@@ -81,7 +81,7 @@ setup() ->
         case re:run(Text, <<"Its id for market_buy: ([0-9a-f]{64})">>, [{capture, all_but_first, binary}]) of
             {match, [Sha]} ->
                 put(eagent_agent_id, <<"profile-", I/binary>>),
-                R = eagent_owner_tools:tool(market_buy, #{<<"offer">> => Sha, <<"quantity">> => 1}),
+                R = eagent_market_tools:tool(market_buy, #{<<"offer">> => Sha, <<"quantity">> => 1}),
                 {ok, #{reply => iolist_to_binary(io_lib:format("~0p", [R]))}};
             nomatch -> {ok, #{reply => <<"Hello from the agent.">>}}
         end end),

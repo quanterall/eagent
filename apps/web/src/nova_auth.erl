@@ -99,14 +99,12 @@ execute(Req, Env) ->
     end.
 
 %% The public chats (public_handler checks each instance allows one), their
-%% page, and the sign-in page: no token needed. The Averato Messenger's API
-%% takes its own keys, which averato_handler checks (eagent's tokens don't
-%% work there).
+%% page, and the sign-in page: no token needed; and the paths a domain's
+%% extension makes public (eagent_ext: the Averato Messenger's API takes its own
+%% keys; buyers pay what instances sell), only in a release that has it.
 public_prefix(Path) ->
     lists:any(fun(P) -> binary:longest_common_prefix([Path, P]) =:= byte_size(P) end,
-              [<<"/api/public/">>, <<"/public/">>, <<"/login">>, <<"/averato-agent/">>,
-               %% buyers pay what instances sell (commerce_handler checks the payment)
-               <<"/commerce/">>]).
+              [<<"/api/public/">>, <<"/public/">>, <<"/login">>] ++ eagent_ext:public_prefixes()).
 
 %% Is Token one eagent accepts (the operator's, a person's or a team's)?
 %% For the sign-in page (auth_handler: POST /auth/token).
@@ -275,11 +273,10 @@ client_allowed(M, Path, Prefix) ->
         [<<"api">>, <<"knowledge">>, <<"vector">>, Dom | _] -> Mine(Dom);
         [<<"api">>, <<"eagents">>, What] when What =:= <<"stats">>; What =:= <<"alerts">>;
                                               What =:= <<"approvals">>; What =:= <<"runs">>;
-                                              What =:= <<"map">>; What =:= <<"monitor">>;
-                                              What =:= <<"commerce">> -> M =:= <<"GET">>;
-        %% its own instances only (commerce_admin_handler keeps to its prefix)
-        [<<"api">>, <<"eagents">>, <<"commerce">>, _Csv] -> M =:= <<"GET">>;
-        _ -> false
+                                              What =:= <<"map">>; What =:= <<"monitor">> -> M =:= <<"GET">>;
+        %% a domain's paths (eagent_ext client_paths: commerce's, its handler keeping to the prefix)
+        Segs -> lists:any(fun({Pre, Ms}) -> lists:prefix(Pre, Segs) andalso lists:member(M, Ms) end,
+                          eagent_ext:client_paths())
     end.
 
 %% Dashboard reads for a client: an ?instance= must be one of its own;

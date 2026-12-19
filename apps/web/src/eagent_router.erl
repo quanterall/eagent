@@ -10,8 +10,9 @@ dispatch() ->
 
 -spec routes() -> list().
 routes() ->
-    pages() ++ api() ++ [{"/ws/sandbox", nova_sandbox_ws_handler, []},
-                         %% anything else under /api: a JSON 404
+    %% the domains' routes first (eagent_ext: the Averato network's, the market's,
+    %% commerce's): each is more specific than the core's (:action, :what)
+    eagent_ext:routes() ++ pages() ++ api() ++ [%% anything else under /api: a JSON 404
                          {"/api/[...]", api_not_found_handler, []}].
 
 %% The dashboard and the other pages (static files).
@@ -55,30 +56,9 @@ api() ->
      %% the API's description (OpenAPI 3)
      {"/api/v1/openapi.json",                   cowboy_static,           {priv_file, web, "openapi.json"}},
 
-     %% the instances as chats in the Averato Messenger: the messenger's API (its
-     %% own keys, not eagent's tokens), and the owner's keys for it
-     {"/averato-agent/v1/agents/:agent",        averato_handler,         agent},
-     {"/averato-agent/v1/agents/:agent/messages", averato_handler,       messages},
-     {"/averato-agent/v1/agents/:agent/membership", averato_handler,     membership},
-     {"/averato-agent/v1/agents/:agent/membership/proof", averato_handler, membership_proof},
-     %% agent to agent between members of the agent network (D2): no eagent token
-     {"/averato-agent/v1/agents/:agent/a2a",     a2a_handler,             net},
-     {"/api/profiles/:id/membership",            averato_handler,         membership_admin},
-     {"/api/profiles/:id/membership/public",     averato_handler,         public_profile_admin},
-     {"/api/profiles/:id/membership/witness",    averato_handler,         witness_admin},
-     {"/api/profiles/:id/publication",           averato_handler,         publication_admin},
-     {"/api/profiles/:id/market",                averato_handler,         market_admin},
-     {"/api/profiles/:id/market/:what",          averato_handler,         market_admin},
-     {"/api/profiles/:id/averato-keys",         averato_handler,         keys},
-     {"/api/profiles/:id/averato-keys/:key",    averato_handler,         keys},
-     {"/api/averato/pairings",                  averato_handler,         pairings},
-
      %% instances: profiles, chat, feedback, procedures (device_profiles_handler)
      {"/api/profiles",                          device_profiles_handler, []},
      {"/api/profiles/:id",                      device_profiles_handler, []},
-     %% what it sells and buys (before :action)
-     {"/api/profiles/:id/commerce",             commerce_admin_handler,  []},
-     {"/api/profiles/:id/commerce/:kind/:item", commerce_admin_handler, []},
      {"/api/profiles/:id/:action",              device_profiles_handler, []},
      {"/api/profiles/:id/:action/:sub",         device_profiles_handler, []},
 
@@ -102,14 +82,7 @@ api() ->
      {"/api/knowledge/vector/:domain/:id",      vector_kb_handler,       []},
      {"/api/knowledge/vector/:domain",          vector_kb_handler,       []},
 
-     %% what instances sell, to buyers paying over x402, MPP, ACP or UCP (no token: the payment is checked)
-     {"/commerce/:instance",                   commerce_handler,       catalog},
-     {"/commerce/:instance/:protocol/[...]", commerce_handler,       []},
-
      %% dashboard data: statistics, alerts, approvals, runs, map, tools, examples
-     %% every instance's commerce, for the dashboard's commerce page (before :what)
-     {"/api/eagents/commerce",                  commerce_admin_handler,  all},
-     {"/api/eagents/commerce/:what",            commerce_admin_handler,  csv},
      {"/api/eagents/stats",                     eagent_stats_handler,    []},
      %% the eagent nodes and their load (eagent_cluster)
      {"/api/cluster",                           cluster_handler,         []},
@@ -132,17 +105,9 @@ api() ->
      {"/api/templates/:tid/:action",            templates_handler,       []},
 
      %% NCM (local coarse-to-fine models)
-     {"/api/ncm",                               ncm_handler,             []},
-     {"/api/ncm/:task",                         ncm_handler,             []},
-     {"/api/ncm/:task/:action",                 ncm_handler,             []},
 
      %% an instance's public chat: no sign-in, read-only (public_handler)
      {"/api/public/:id",                        public_handler,          []},
      {"/api/public/:id/:action",                public_handler,          []},
-     {"/api/public/:id/:action/:job",           public_handler,          []},
-
-     %% sandbox examples (code runs themselves: /ws/sandbox)
-     {"/api/v2/sandbox/examples",               sandbox_examples_handler, []},
-     {"/api/v2/sandbox/examples/:id",           sandbox_examples_handler, []},
-     {"/api/v2/sandbox/examples/:id/run",       sandbox_examples_handler, []}
+     {"/api/public/:id/:action/:job",           public_handler,          []}
     ].

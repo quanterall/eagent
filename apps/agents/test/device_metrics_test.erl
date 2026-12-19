@@ -121,7 +121,10 @@ max_series_refused() ->
     ?assertEqual({ok, #{stored => 0, rejected => [#{metric => <<"c">>, reason => too_many_series}]}},
                  device_metrics:record(<<"d">>, #{<<"c">> => 1}, undefined)),
     %% existing series still accept samples
-    ?assertMatch({ok, #{stored := 1}}, device_metrics:record(<<"d">>, #{<<"a">> => 2}, undefined)).
+    ?assertMatch({ok, #{stored := 1}}, device_metrics:record(<<"d">>, #{<<"a">> => 2}, undefined)),
+    %% the refusal is not silent: counted, for the dashboard (series_status/0)
+    #{series := 2, max_series := 2, refused := R} = device_metrics:series_status(),
+    ?assert(R >= 1).
 
 %% -- agent tool -----------------------------------------------------------
 

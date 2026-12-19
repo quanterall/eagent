@@ -38,7 +38,7 @@
 -module(eagent_averato).
 -behaviour(gen_server).
 
--export([start_link/0, create_key/3, revoke_key/2, keys/1, check_key/2,
+-export([followup_answer/2, start_link/0, create_key/3, revoke_key/2, keys/1, check_key/2,
          pair/4, pairings/0, parse_code/1, key_for/1,
          set_members/5, listening/4, heard/4, context/2, add_proposal/3, decide/5, decide/6, analysis_prompt/3,
          seen/3, add_reply/3, add_frame/3, replies/4, last_seq/2, event/1, answers/1]).
@@ -137,6 +137,10 @@ seen(KeyId, Conv, MsgId) -> gen_server:call(?MODULE, {seen, KeyId, Conv, MsgId})
 %% Add a reply to the conversation: its reply map.
 -spec add_reply(binary(), binary(), binary()) -> map().
 add_reply(KeyId, Conv, Text) -> gen_server:call(?MODULE, {reply, KeyId, Conv, Text}).
+
+%% A follow-up's answer into the conversation it was asked in (eAgent's notify channel
+%% averato: eagent_ext_averato).
+followup_answer({averato, KeyId, Conv}, Answer) -> add_reply(KeyId, Conv, Answer).
 
 %% A frame for the phone, sent by the companion as it is (protocol 2.3 §9.2:
 %% market.purchase, market.step, ...), queued as a reply of kind frame.

@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.6.0 (2026-12-19)
+
+**eAgent's core is domain-agnostic.** Commerce, the AVER and AVERa market and the Averato network are extensions in
+apps of their own; so are the code sandbox and NCM. A product built on eAgent takes the `eagent_core` release and adds
+only its own apps. Asked for by the Antodon team, who build a self-hosted security service on eAgent. The `eagent`
+release has everything, as 0.5.0 did.
+
+- **The metric store's cap is no longer silent** (`metrics_max_series`, 10,000 series per node; asked for by the
+  Antodon team):
+  - a new series refused at the cap is counted;
+  - it goes into the log at most once a minute, with the cap and the count;
+  - it is counted in Prometheus (`eagent_metric_series_refused_total`);
+  - the dashboard's statistics show the series held against the cap (`metric_series`).
+
+  Size the cap as owners × their metrics: 1,250 owners with 8 metrics each fill the default.
+
+- **Extension points: the core names no domain** (`eagent_ext`, [docs/extensions.md](docs/extensions.md); asked for
+  by the Antodon team, who build a security service on eAgent).
+  - A domain is an extension module: its tools, approval kinds, profile sections, web routes, public paths, client
+    paths and processes. Listed in the app env `agents`, `extensions`, or registered at run time.
+  - `agent_sup`, `agent_tools`, `eagent_approvals`, `device_profiles`, `eagent_router` and `nova_auth` ask the
+    registry. Commerce, the market and the Averato network are its three built-in extensions, as before.
+  - A release without an extension has none of its tools, routes, public paths or processes (`/commerce/` and
+    `/averato-agent/` are public only with theirs).
+  - Unchanged by default: the three are listed, so the full release behaves as 0.5.0.
+- **Commerce out of the core:** `eagent_commerce`, `eagent_ext_commerce`, `commerce_handler` and
+  `commerce_admin_handler` moved from `agents` and `web` into the `commerce` app. eAgent's core no longer contains
+  commerce's code; a release without the `commerce` app has none of it. The `commerce` app still needs nothing of
+  eAgent's to start: its extension modules run under eAgent's supervisor and router.
+- **The market out of the core:** `eagent_market`, `eagent_aechain`, `eagent_chain` and `eagent_ext_market` moved
+  into a new `market` app (in the release). The five market tools' schemas and code moved out of
+  `eagent_owner_tools` into `eagent_market_tools`. Only the Averato Messenger's handler still calls the market, until
+  the Averato network moves into its own app.
+- **The Averato network out of the core:** a new `averato` app holds the Messenger, the agent network, memberships,
+  proposals, revocations, upkeep and Averato's key backend, with the `call_agent` tool and the `a2a_targets` profile
+  section (`eagent_averato_tools`).
+  - **Generic in the core:**
+    - the A2A handler takes an agent network's module from its route (`{network, Mod}`);
+    - `eagent_pq` backends may hold keys outside the VM (`keygen_held/2`, `sign_held/2`), so `eagent_sig` names no
+      backend.
+  - **Two more extension points:** `event_handlers` and `notify_channels`.
+  - **The Messenger runs without the market:** it refuses market frames, and the market's owner routes answer 404.
+  - **Compatible:** stored keys stay `{keyd, Name}`, and the key process is still found in `agents`' priv directory.
+  - **eAgent's core no longer calls any domain module.**
+- **The optional apps out of the core's requirements:** `web` no longer needs `mqtt_bridge`, `sandbox` or `ncm` to
+  start.
+  - The sandbox and NCM are extensions of their own apps (`eagent_ext_sandbox`: `run_code`, the sandbox's web socket
+    and examples; `eagent_ext_ncm`: `translate_de_en`, the NCM API).
+  - Extensions may name their tools a public chat may use (`public_tools`).
+  - The MQTT bridge stays optional as it was: the core publishes to it only when it runs.
+- **Two releases:** `eagent` (everything) and `eagent_core` (the core alone).
+  - `ci/core_release.sh`, now part of `make ci`, builds and boots `eagent_core`, and checks it: no domain or optional
+    app in it, `/commerce/` and `/averato-agent/` not public, no extension registered, no domain module found.
+
 ## 0.5.0 (2026-12-18)
 
 The first published release since 0.3.1: it contains 0.4.0 below, which was not published on its own.

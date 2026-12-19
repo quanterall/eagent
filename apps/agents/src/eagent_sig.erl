@@ -61,19 +61,21 @@ keygen(Alg) ->
         {error, _} = E -> E
     end.
 
-%% keygen(ClassicalAlg, Name) -> {ok, Pub, Priv}: a new hybrid key. With the
-%% averato_pq backend it is made and kept by the key process (eagent_keyd)
-%% under Name, and Priv is {keyd, Name}: the private keys never enter the
+%% keygen(ClassicalAlg, Name) -> {ok, Pub, Priv}: a new hybrid key. With a backend
+%% that holds keys (keygen_held/2: a key process, as Averato's) it is made and kept
+%% there under Name, and Priv is {keyd, Name}: the private keys never enter the
 %% Erlang VM. With another backend, Name is unused.
 -spec keygen(alg(), binary()) -> {ok, pub(), priv()} | {error, term()}.
 keygen(Alg, Name) ->
-    case backend() of
-        eagent_pq_averato ->
-            case eagent_keyd:new(Name, Alg) of
+    B = backend(),
+    _ = code:ensure_loaded(B),
+    case erlang:function_exported(B, keygen_held, 2) of
+        true ->
+            case B:keygen_held(Alg, Name) of
                 {ok, Pub, _Id} -> {ok, Pub, {keyd, Name}};
                 {error, _} = E -> E
             end;
-        _ -> keygen(Alg)
+        false -> keygen(Alg)
     end.
 
 classical_keygen(ed25519) -> crypto:generate_key(eddsa, ed25519);
@@ -100,10 +102,10 @@ alg_name(ecdsa_p256) -> <<"ecdsa-p256">>.
 %% sign(Tag, Fields, Priv) -> {ok, Statement, Sigs}: both signatures.
 -spec sign(binary(), [binary()], priv()) -> {ok, binary(), sigs()} | {error, term()}.
 sign(Tag, Fields, {keyd, Name}) ->
-    %% both signatures by the key process
+    %% both signatures by the backend that holds the key (sign_held/2)
     case statement(Tag, Fields) of
         {ok, Msg} ->
-            case eagent_keyd:sign(Name, Msg) of
+            case (backend()):sign_held(Name, Msg) of
                 {ok, Sigs} -> {ok, Msg, Sigs};
                 {error, _} = E -> E
             end;

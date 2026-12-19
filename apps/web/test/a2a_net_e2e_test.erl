@@ -55,7 +55,7 @@ setup() ->
     [member(I, Sc, {OpPub, OpPriv}, {IsPub, IsPriv}) || {I, Sc} <- [{<<"e2e-target">>, [<<"a2a:serve">>]},
                                                                     {<<"e2e-caller">>, [<<"a2a:call">>]},
                                                                     {<<"e2e-quiet">>, [<<"dm">>]}]],
-    Routes = [{"/averato-agent/v1/agents/:agent/a2a", a2a_handler, net}],
+    Routes = [{"/averato-agent/v1/agents/:agent/a2a", a2a_handler, {network, eagent_a2a_net}}],
     {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
                                  #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])}}),
     Url = <<"http://127.0.0.1:", (integer_to_binary(ranch:get_port(?L)))/binary, "/averato-agent/v1/agents/e2e-target/a2a">>,
@@ -143,8 +143,8 @@ tool(#{target := #{id := TId, url := Url}}) ->
     put(eagent_agent_id, <<"profile-e2e-caller">>),
     try
         {ok, #{<<"answer">> := <<"P-301 heard: your state?">>, <<"receipt">> := <<"checked">>}} =
-            eagent_owner_tools:tool(call_agent, #{<<"agent">> => <<"p-301">>, <<"question">> => <<"your state?">>}),
-        {error, E} = eagent_owner_tools:tool(call_agent, #{<<"agent">> => <<"someone">>, <<"question">> => <<"x">>}),
+            eagent_averato_tools:tool(call_agent, #{<<"agent">> => <<"p-301">>, <<"question">> => <<"your state?">>}),
+        {error, E} = eagent_averato_tools:tool(call_agent, #{<<"agent">> => <<"someone">>, <<"question">> => <<"x">>}),
         ?assertNotEqual(nomatch, binary:match(E, <<"listed: P-301">>)),
         %% a target list the profile refuses
         ?assertMatch({error, _}, device_profiles:put_profile(#{<<"id">> => <<"e2e-caller">>, <<"name">> => <<"Caller">>,

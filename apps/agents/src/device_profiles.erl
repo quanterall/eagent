@@ -276,17 +276,11 @@ validate(Raw) when is_map(Raw) ->
               %% rounds, and an answer the server holds to a JSON schema.
               {<<"max_tool_rounds">>, fun(N) -> is_integer(N) andalso N >= 1 andalso N =< 30 end,
                <<"a whole number from 1 to 30">>},
-              %% the agent network's agents it may ask (call_agent; eagent_a2a_call)
-              {<<"a2a_targets">>, fun a2a_targets/1,
-               <<"a list (at most 20) of {name, id: did:fvllmp:<64 hex>, url: http(s)://...}">>},
-              %% selling and buying (eagent_commerce; apps/commerce)
-              {<<"commerce">>, fun eagent_commerce:valid/1,
-               <<"{sell?: {catalog: [{sku, price, name?, currency?, decimals?, stock?}], protocols?, pay_to?, merchant?}, "
-                 "buy?: {signer: {url, token_env?}, account?, sellers: [{name, url, protocol}], "
-                 "limits: {currency: {per_purchase, per_day}}, auto_approve_below?}}">>},
               {<<"output_schema">>, fun(S) -> is_map(S) andalso maps:is_key(<<"type">>, S)
                                               andalso byte_size(jsx:encode(S)) =< 16384 end,
-               <<"a JSON schema (an object with a type), at most 16 KB">>}]),
+               <<"a JSON schema (an object with a type), at most 16 KB">>}]
+             %% the sections a domain's extension brings (eagent_ext: commerce's, ...)
+             ++ [{Sec, fun(V) -> M:F(V) end, Desc} || {Sec, {M, F}, Desc} <- eagent_ext:profile_sections()]),
         P3a = case maps:get(<<"monitor">>, Raw, undefined) of
             undefined -> P2;
             Mon -> P2#{<<"monitor">> => monitor(Mon)}
@@ -811,14 +805,6 @@ allowed_tools_only(#{<<"tools">> := Tools} = Raw, Path) when is_list(Tools) ->
 allowed_tools_only(Raw, _Path) ->
     Raw.
 
-a2a_targets(L) when is_list(L), length(L) =< 20 ->
-    lists:all(fun(#{<<"name">> := N, <<"id">> := I, <<"url">> := U}) when is_binary(N), is_binary(I), is_binary(U) ->
-                      byte_size(N) >= 1 andalso byte_size(N) =< 80
-                          andalso re:run(I, <<"^did:fvllmp:[0-9a-f]{64}$">>) =/= nomatch
-                          andalso re:run(U, <<"^https?://[^\\s]{1,300}$">>) =/= nomatch;
-                 (_) -> false
-              end, L);
-a2a_targets(_) -> false.
 
 path(Id) -> filename:join(profiles_dir(), binary_to_list(Id) ++ ".json").
 

@@ -70,8 +70,14 @@ answer(#{id := Id, instance := Inst, question := Q} = F) ->
         {ok, #{reply := Rep}} -> Rep;
         Other -> iolist_to_binary(io_lib:format("the follow-up could not be answered: ~0p", [Other]))
     end,
-    case F of
-        #{notify := {averato, KeyId, Conv}} -> catch eagent_averato:add_reply(KeyId, Conv, Reply);
+    %% the answer back where the question came from: a domain's channel (eagent_ext
+    %% notify_channels: the Averato Messenger's conversation, ...)
+    _ = case F of
+        #{notify := Notify} when is_tuple(Notify), tuple_size(Notify) >= 1 ->
+            case eagent_ext:notify_channel(element(1, Notify)) of
+                {M, Fn} -> catch M:Fn(Notify, Reply);
+                none -> ok
+            end;
         _ -> ok
     end,
     eagent_events:emit(<<"follow_up.answered">>, Inst, #{id => Id, question => Q, answer => Reply}).

@@ -2,6 +2,9 @@
     {description, "Agents buying and selling: x402, MPP, AP2, ACP and UCP, in Erlang; keys stay outside"},
     {vsn, "0.1.0"},
     {registered, [commerce_sup, commerce_sessions, commerce_ledger]},
+    %% the protocols need nothing of eAgent's; its extension modules (eagent_ext_commerce,
+    %% eagent_commerce and the handlers) run under eAgent's own supervisor and router, which
+    %% are started first; eAgent's core never calls into this app
     {applications, [kernel, stdlib, crypto, public_key, inets]},
     {licenses, ["Apache-2.0"]},
     {mod, {commerce_app, []}},

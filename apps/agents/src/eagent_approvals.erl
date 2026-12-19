@@ -18,9 +18,9 @@
 %%   document   an instance's edit of a document in its domain (eagent_docs,
 %%              the doc_edit tool). Approved, it is made then, unless the
 %%              document changed since (then failed: nothing overwritten).
-%%   commerce   an instance's purchase, a change to what it sells, or a new seller
-%%              (eagent_commerce); approved, it is made then: a purchase
-%%              never paying more than the amount approved.
+%%   (a domain's) any other kind, registered by an extension (eagent_ext,
+%%              approval_kinds): its module carries the decision out
+%%              (approved/1, rejected/1); commerce's is "commerce".
 %%   api_url    a client team asks for an API base URL outside what it may
 %%              call (eagent_client_urls:propose/3); decided by the operator.
 %%              Approved: the client may call URLs under it, and the
@@ -114,15 +114,24 @@ decide(Id, Decision, By, Note) ->
                 Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
             end,
             finish(A, #{status => Status, result => Out});
-        {ok, #{kind := <<"commerce">>, action := Action} = A} when Decision =:= reject ->
-            _ = catch eagent_commerce:rejected(Action),
-            finish(A, #{status => <<"rejected">>});
-        {ok, #{kind := <<"commerce">>, action := Action} = A} when Decision =:= approve ->
-            {Status, Out} = case catch eagent_commerce:execute(Action) of
-                {ok, R} -> {<<"executed">>, R};
-                Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
-            end,
-            finish(A, #{status => Status, result => Out});
+        %% a domain's kind (eagent_ext): its module carries the decision out
+        {ok, #{kind := Kind, action := Action} = A} when is_binary(Kind), Kind =/= <<"write">>,
+                                                         Kind =/= <<"procedure">>, Kind =/= <<"document">>,
+                                                         Kind =/= <<"proposal">>, Kind =/= <<"api_url">> ->
+            case eagent_ext:approval_kind(Kind) of
+                none when Decision =:= approve ->
+                    finish(A, #{status => <<"failed">>, result => <<"no extension in this release decides this kind">>});
+                none -> finish(A, #{status => <<"rejected">>});
+                Mod when Decision =:= reject ->
+                    _ = catch Mod:rejected(Action),
+                    finish(A, #{status => <<"rejected">>});
+                Mod ->
+                    {Status, Out} = case catch Mod:approved(Action) of
+                        {ok, R} -> {<<"executed">>, R};
+                        Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
+                    end,
+                    finish(A, #{status => Status, result => Out})
+            end;
         {ok, #{kind := <<"proposal">>} = A} ->
             finish(A, #{status => case Decision of approve -> <<"approved">>; reject -> <<"rejected">> end});
         {ok, #{kind := <<"api_url">>, client := Client, url := Url, instance := Inst} = A} when Decision =:= approve ->

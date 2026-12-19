@@ -71,9 +71,10 @@ execute_tool(Name, Arguments0) ->
 -spec public_safe(atom() | binary()) -> boolean().
 public_safe(Name) ->
     N = to_text(Name),
-    lists:member(N, [<<"device_metrics">>, <<"knowledge_base_retrieval">>, <<"calculate">>, <<"run_code">>,
-                     <<"formal_check">>, <<"translate_de_en">>, <<"instance_history">>,
-                     <<"doc_search">>, <<"doc_read">>])
+    lists:member(N, [<<"device_metrics">>, <<"knowledge_base_retrieval">>, <<"calculate">>,
+                     <<"formal_check">>, <<"instance_history">>, <<"doc_search">>, <<"doc_read">>]
+                    %% an extension's (eagent_ext public_tools: run_code, translate_de_en, ...)
+                    ++ eagent_ext:public_tools())
         orelse (is_mcp_tool(Name) andalso catch tools_mcp:read_only(N) =:= true).
 
 execute_tool1(Name, Arguments0) ->
@@ -94,16 +95,12 @@ execute_tool1(Name, Arguments0) ->
             case {is_mcp_tool(Name), Name} of
                 %% tools from MCP servers run here, in the caller (tools_mcp)
                 {true, _} -> tools_mcp:call(Name, Arguments);
-                %% so does the NCM model (seconds per call): not in this server
-                {false, N} when N =:= translate_de_en; N =:= <<"translate_de_en">> -> ncm_translate(Arguments);
                 %% metrics are read in the caller too: in this server every agent's
                 %% reads waited on each other (and get_tools on them; at 10,000
                 %% devices they timed out, satellite-swarm-eagents 2026-12-06)
                 {false, N} when N =:= device_metrics; N =:= <<"device_metrics">> -> device_metrics_tool(Arguments);
                 %% another instance answers: may take a model call
                 {false, N} when N =:= ask_owner; N =:= <<"ask_owner">> -> eagent_owners:tool(Arguments);
-                %% so does a sandboxed run (seconds)
-                {false, N} when N =:= run_code; N =:= <<"run_code">> -> eagent_run_code:tool(Arguments);
                 %% the instance's own history, owner, follow-ups and notes
                 {false, N} when N =:= instance_history; N =:= <<"instance_history">>;
                                 N =:= notify_owner; N =:= <<"notify_owner">>;
@@ -112,29 +109,22 @@ execute_tool1(Name, Arguments0) ->
                                 N =:= doc_search; N =:= <<"doc_search">>;
                                 N =:= doc_read; N =:= <<"doc_read">>;
                                 N =:= doc_create; N =:= <<"doc_create">>;
-                                N =:= doc_edit; N =:= <<"doc_edit">>;
-                                N =:= call_agent; N =:= <<"call_agent">>;
-                                N =:= market_offers; N =:= <<"market_offers">>;
-                                N =:= market_buy; N =:= <<"market_buy">>;
-                                N =:= market_sell; N =:= <<"market_sell">>;
-                                N =:= market_deals; N =:= <<"market_deals">>;
-                                N =:= market_decide; N =:= <<"market_decide">> ->
+                                N =:= doc_edit; N =:= <<"doc_edit">> ->
                     try eagent_owner_tools:tool(binary_to_existing_atom(to_text(N)), Arguments)
                     catch throw:{error, _} = E -> E
                     end;
-                %% selling and buying: a quote or a payment is an HTTP call
-                {false, N} when N =:= commerce_catalog; N =:= <<"commerce_catalog">>;
-                                N =:= commerce_sales; N =:= <<"commerce_sales">>;
-                                N =:= commerce_sell; N =:= <<"commerce_sell">>;
-                                N =:= commerce_quote; N =:= <<"commerce_quote">>;
-                                N =:= commerce_buy; N =:= <<"commerce_buy">>;
-                                N =:= commerce_purchases; N =:= <<"commerce_purchases">>;
-                                N =:= commerce_discover; N =:= <<"commerce_discover">>;
-                                N =:= commerce_add_seller; N =:= <<"commerce_add_seller">> ->
-                    eagent_commerce:tool(binary_to_existing_atom(to_text(N)), Arguments);
                 %% so does a proof check (Lean, seconds to minutes)
                 {false, N} when N =:= formal_check; N =:= <<"formal_check">> -> eagent_formal:tool(Arguments);
-                {false, _} -> gen_server:call(?SERVER, {execute_tool, Name, Arguments}, infinity)
+                {false, N} ->
+                    case eagent_ext:tool(N) of
+                        %% a domain's tool (eagent_ext: commerce's, the market's, ...),
+                        %% in the caller: a quote, a payment or a deal is a call out
+                        {_, {M, F}} ->
+                            try M:F(binary_to_existing_atom(to_text(N)), Arguments)
+                            catch throw:{error, _} = E -> E
+                            end;
+                        none -> gen_server:call(?SERVER, {execute_tool, Name, Arguments}, infinity)
+                    end
             end
     end,
     Ms = erlang:monotonic_time(millisecond) - StartTime,
@@ -241,7 +231,8 @@ code_change(_OldVsn, State, _Extra) -> {ok, State}.
 %% -- Built-in tools ----------------------------------------------------------------
 
 predefined_tools() ->
-    maps:merge(maps:merge(eagent_owner_tools:schemas(), eagent_commerce:schemas()), builtin_tools()).
+    Ext = maps:from_list([{N, S} || {N, S, _} <- eagent_ext:tools()]),
+    maps:merge(maps:merge(eagent_owner_tools:schemas(), Ext), builtin_tools()).
 
 builtin_tools() ->
     #{
@@ -286,8 +277,6 @@ builtin_tools() ->
             }
         },
 
-        %% eagent_run_code: a short program in the sandbox (apps/sandbox), for profiles that list it
-        run_code => eagent_run_code:tool_schema(),
 
         %% eagent_calc: arithmetic done exactly, never in the model's head
         calculate => #{
@@ -313,19 +302,6 @@ builtin_tools() ->
                     <<"question">> => #{<<"type">> => <<"string">>, <<"description">> => <<"A specific question, with the facts it needs">>}
                 },
                 <<"required">> => [<<"owner">>, <<"question">>]
-            }
-        },
-
-        %% NCM (apps/ncm): a local German-English model, no LLM call
-        translate_de_en => #{
-            <<"name">> => <<"translate_de_en">>,
-            <<"description">> => <<"Translate German text to English with a small local model (NCM, about 1 s per batch of sentences). Use it for German documents, messages or labels; long text is translated sentence by sentence.">>,
-            <<"parameters">> => #{
-                <<"type">> => <<"object">>,
-                <<"properties">> => #{
-                    <<"text">> => #{<<"type">> => <<"string">>, <<"description">> => <<"German text">>}
-                },
-                <<"required">> => [<<"text">>]
             }
         },
 
@@ -457,13 +433,6 @@ own_domain(N, Args) when (N =:= device_metrics orelse N =:= <<"device_metrics">>
     end;
 own_domain(_, Args) -> Args.
 
-ncm_translate(Args) when is_map(Args) ->
-    case erlang:function_exported(ncm, translate, 1) orelse code:ensure_loaded(ncm) =:= {module, ncm} of
-        true -> ncm:translate(Args);
-        false -> {error, <<"the NCM app is not running">>}
-    end;
-ncm_translate(_) ->
-    {error, <<"translate_de_en needs {\"text\": \"German text\"}">>}.
 
 %% Read-only view of device_metrics for agents. Unknown devices/metrics
 %% return what exists, so the model can correct itself.

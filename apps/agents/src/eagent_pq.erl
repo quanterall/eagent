@@ -13,3 +13,9 @@
 -callback sign(Msg :: binary(), Ctx :: binary(), Priv :: term()) -> {ok, binary()} | {error, term()}.
 -callback verify(Msg :: binary(), Ctx :: binary(), Sig :: binary(), Pub :: binary()) ->
     boolean() | {error, term()}.
+%% Optional, for a backend that holds keys outside the VM (a key process): a new hybrid key
+%% under Name (Pub is eagent_sig's pub(): both public keys), and both signatures of Msg by
+%% it. eagent_sig keeps such a key's private part as {keyd, Name}: held by the backend.
+-callback keygen_held(ClassicalAlg :: atom(), Name :: binary()) -> {ok, Pub :: map(), Id :: term()} | {error, term()}.
+-callback sign_held(Name :: binary(), Msg :: binary()) -> {ok, Sigs :: map()} | {error, term()}.
+-optional_callbacks([keygen_held/2, sign_held/2]).
