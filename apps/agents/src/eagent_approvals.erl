@@ -123,11 +123,13 @@ decide(Id, Decision, By, Note) ->
                     finish(A, #{status => <<"failed">>, result => <<"no extension in this release decides this kind">>});
                 none -> finish(A, #{status => <<"rejected">>});
                 Mod when Decision =:= reject ->
-                    _ = catch Mod:rejected(Action),
+                    _ = catch ext_call(Mod, rejected, Action, A),
                     finish(A, #{status => <<"rejected">>});
                 Mod ->
-                    {Status, Out} = case catch Mod:approved(Action) of
+                    {Status, Out} = case catch ext_call(Mod, approved, Action, A) of
                         {ok, R} -> {<<"executed">>, R};
+                        %% the module's own words, as the owner will read them
+                        {error, Why} when is_binary(Why) -> {<<"failed">>, Why};
                         Other -> {<<"failed">>, iolist_to_binary(io_lib:format("~0p", [Other]))}
                     end,
                     finish(A, #{status => Status, result => Out})
@@ -186,7 +188,11 @@ handle_call({request, #{instance := Inst, kind := Kind} = Req}, _From, S) ->
             Id = <<"appr_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
             A = #{id => Id, instance => Inst, kind => KindB, status => <<"pending">>,
                   owner => maps:get(owner, Policy), requested_at => Now,
-                  expires_at => case Kind of write -> Now + maps:get(expire_ms, Policy); _ -> null end,
+                  %% a write, or a domain's kind (eagent_ext), expires: never approved by mistake days later
+                  expires_at => case Kind =:= write orelse eagent_ext:approval_kind(KindB) =/= none of
+                                    true -> Now + maps:get(expire_ms, Policy);
+                                    false -> null
+                                end,
                   action => maps:get(action, Req, null), procedure => maps:get(procedure, Req, null),
                   client => maps:get(client, Req, null), url => maps:get(url, Req, null),
                   summary => maps:get(summary, Req, null)},
@@ -281,3 +287,12 @@ save(#{dir := Dir}) ->
     end.
 
 now_ms() -> erlang:system_time(millisecond).
+
+%% A domain's module decides with the whole approval (instance, who decided, when) when it
+%% exports approved/2 or rejected/2; with the action alone otherwise.
+ext_call(Mod, F, Action, Approval) ->
+    _ = code:ensure_loaded(Mod),
+    case erlang:function_exported(Mod, F, 2) of
+        true -> Mod:F(Action, Approval);
+        false -> Mod:F(Action)
+    end.

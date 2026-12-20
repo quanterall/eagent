@@ -440,7 +440,7 @@ classify(Calls0) ->
     Calls = corrected(Calls0),
     Failed = [T || #{tool := T, result := R} <- Calls, not ok_result(R)],
     Unknown = [T || #{tool := T} <- Calls,
-                    not lists:member(T, [<<"device_api">> | ?READ_TOOLS]), not mcp_read_only(T)],
+                    not lists:member(T, [<<"device_api">> | ?READ_TOOLS ++ eagent_ext:read_only_tools()]), not mcp_read_only(T)],
     Live = [#{<<"tool">> => T, <<"args">> => A}
             || #{tool := T, args := A} <- Calls, T =/= <<"knowledge_base_retrieval">>,
                T =/= <<"calculate">>],   %% arithmetic is redone in the answer, not replayed
@@ -1014,7 +1014,8 @@ trusted_at(_Status, P) -> P.
 read_only(#{<<"tool">> := <<"device_api">>, <<"args">> := A}) ->
     string:uppercase(maps:get(<<"method">>, A, <<"GET">>)) =:= <<"GET">>;
 read_only(#{<<"tool">> := T}) ->
-    lists:member(T, ?READ_TOOLS) orelse mcp_read_only(T).
+    %% an extension's tool that says it only reads (eagent_ext) counts as the built-in ones
+    lists:member(T, ?READ_TOOLS) orelse lists:member(T, eagent_ext:read_only_tools()) orelse mcp_read_only(T).
 
 %% An MCP tool marked read-only (tools_mcp): learned and replayed like a read.
 mcp_read_only(T) ->

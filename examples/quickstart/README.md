@@ -1,8 +1,8 @@
-# Quickstart: eagent and a small local model
+# Quickstart: eAgent and a small local model
 
-eagent with nothing else: one container for eagent, one for a model server. No GPU, no external service, no account.
+eAgent with nothing else: one container for eAgent, one for a model server. No GPU, no external service, no account.
 
-- **eagent**, built from this repository.
+- **eAgent**, built from this repository.
 - **llama.cpp's server** (`ghcr.io/ggml-org/llama.cpp:server`) with Qwen2.5-3B-Instruct (Apache-2.0), 4-bit, on the
   CPU. The first start downloads it from Hugging Face, about 2 GB.
 
@@ -27,6 +27,6 @@ The time is a laptop-class CPU's; a GPU model server answers in about a second.
 
 **Another model:** any OpenAI-compatible endpoint will do (vLLM, Ollama, llama.cpp, a hosted API). Set
 `VLLM_BASE_URL`, `VLLM_API_KEY` and `LLM_MODEL` in `compose.yml`. A remote endpoint also needs
-`AGENTS_LOCAL_ONLY: "false"`: by default eagent calls local addresses only.
+`AGENTS_LOCAL_ONLY: "false"`: by default eAgent calls local addresses only.
 
-**Stop:** `docker compose down`. Adding `-v` also removes the downloaded model and eagent's data.
+**Stop:** `docker compose down`. Adding `-v` also removes the downloaded model and eAgent's data.

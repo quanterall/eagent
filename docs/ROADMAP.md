@@ -1,5 +1,5 @@
 ---
-title: "eagent: Detailed Implementation Roadmap"
+title: "eAgent: Detailed Implementation Roadmap"
 subtitle: "From outcome-based procedure learning to a trustworthy industrial owner-agent runtime"
 author: "Implementation proposal"
 date: "2 December 2026 (revised 3 December 2026)"
@@ -10,7 +10,7 @@ lang: en
 
 # Executive recommendation {.unnumbered}
 
-Build eagent around one promise: **a persistent owner agent can understand one physical or software target, monitor it continuously, learn routine procedures from verified outcomes, and act only within explicit authority.**
+Build eAgent around one promise: **a persistent owner agent can understand one physical or software target, monitor it continuously, learn routine procedures from verified outcomes, and act only within explicit authority.**
 
 The roadmap should not optimize for the number of integrations or agent-framework features. It should optimize for trustworthiness and evidence. The first release objective is not autonomous control; it is an owner agent that can monitor one real target, explain what it observes, execute validated read-only routines without repeated model calls, and recover safely when dependencies fail.
 
@@ -30,7 +30,7 @@ The most important product distinction is between learning a routine and earning
 1. **Workstream G: reasoning.** It needs to be measured, checked and chosen by evidence.
 2. **Workstream H: coding capability.** It builds on G.
 
-**Why:** eagent is also the coding agent of FVLLMP's development teams (FVLLMP's L2), and its reasoning quality bounds
+**Why:** eAgent is also the coding agent of FVLLMP's development teams (FVLLMP's L2), and its reasoning quality bounds
 both its answers and its code.
 
 **Workstreams A to F keep their content and their order relative to each other,** after G and H. Release gate A,
@@ -49,7 +49,7 @@ The first flagship vertical should be **industrial equipment monitoring and main
 
 The 12-month horizon is a planning estimate, not a delivery commitment. It assumes a small team of approximately three to four experienced engineers, access to an industrial-domain engineer or operator for requirements and acceptance, and at least one representative test environment. A smaller team should keep the same ordering and extend the calendar rather than compress safety work.
 
-The roadmap assumes the project continues to use Erlang/OTP as its primary runtime and local OpenAI-compatible inference endpoints as the default reasoning backend. It does not assume that eagent must become a general-purpose agent SDK or a hosted service.
+The roadmap assumes the project continues to use Erlang/OTP as its primary runtime and local OpenAI-compatible inference endpoints as the default reasoning backend. It does not assume that eAgent must become a general-purpose agent SDK or a hosted service.
 
 ### 1.3 Verified baseline versus proposed work
 
@@ -57,18 +57,18 @@ The public repository describes an eight-phase request pipeline: perceive, adapt
 
 The critical current constraint is that `fast_path_min_confirmations` defaults to **1**. The source also says fast-path writes are disabled unless the profile allows them. These are useful starting safeguards, but the promotion threshold and action model need to be made more explicit before the system is trusted around physical equipment.
 
-The coding benchmark is a useful internal experiment, but it is not sufficient as a public comparative evaluation: the documented third round reran eagent after tool improvements while comparison-agent results came from the earlier round. The roadmap therefore treats reproducible evaluation as an engineering deliverable, not just documentation.
+The coding benchmark is a useful internal experiment, but it is not sufficient as a public comparative evaluation: the documented third round reran eAgent after tool improvements while comparison-agent results came from the earlier round. The roadmap therefore treats reproducible evaluation as an engineering deliverable, not just documentation.
 
 **Checked against the code on 3 December 2026** (main at `8c7f2af`):
 - `fast_path_min_confirmations` does default to 1;
 - fast-path writes are off unless the profile's `fast_path_writes` is true;
-- the benchmark's round 3 re-ran eagent only.
+- the benchmark's round 3 re-ran eAgent only.
 
 **Not described above, and already present:**
 - **Reasoning strategies chosen by rules** (`eagent_strategy`: react, cot, reflexion, debate). Reflexion adds a review
   pass; debate is today only an instruction to the model.
 - **Coding:** the coding tools (generic and Erlang-aware, `code_mcp`) and a staged coding driver (locate, edit, check,
-  fix, commit). In the round-3 comparison, eagent passed 18 of 24 cards.
+  fix, commit). In the round-3 comparison, eAgent passed 18 of 24 cards.
 - **The agent network** (December 2026, with the Averato team): hybrid post-quantum identities, memberships, signed
   proposals, agent to agent, and a marketplace with on-chain escrow signed by the agent's own key.
 
@@ -80,7 +80,7 @@ This document distinguishes:
 
 ### 1.4 What is explicitly out of scope
 
-Do not start by building a general graph or workflow DSL, a visual workflow editor, a plugin marketplace, a hosted SaaS product, a second runtime in another language, or fine-tuning infrastructure. These may be useful in other products, but they do not prove eagent's core thesis.
+Do not start by building a general graph or workflow DSL, a visual workflow editor, a plugin marketplace, a hosted SaaS product, a second runtime in another language, or fine-tuning infrastructure. These may be useful in other products, but they do not prove eAgent's core thesis.
 
 Do not enable unconstrained autonomous physical control as a roadmap milestone. The goal is bounded, explainable and authorized action, not unrestricted autonomy.
 
@@ -157,7 +157,7 @@ For high-consequence operations, the number of observations alone is insufficien
 
 ## 2.3 Introduce a shadow stage before committed execution
 
-Add a proposed **shadow** or **candidate-validation** stage between progenitor and committed. In this stage, eagent matches the procedure but does not let it control the user-visible answer or perform writes. It executes in a comparison mode, where appropriate, and records what the procedure would have returned versus what the normal reasoning path returned.
+Add a proposed **shadow** or **candidate-validation** stage between progenitor and committed. In this stage, eAgent matches the procedure but does not let it control the user-visible answer or perform writes. It executes in a comparison mode, where appropriate, and records what the procedure would have returned versus what the normal reasoning path returned.
 
 For read-only procedures, compare:
 
@@ -442,12 +442,12 @@ Every connector should map protocol-specific payloads to a common reading envelo
 | Field | Meaning |
 |---|---|
 | `asset_id` | Owning asset or component |
-| `point_id` | Stable eagent identifier for the measurement |
+| `point_id` | Stable eAgent identifier for the measurement |
 | `source_point_id` | Original protocol address, such as OPC UA NodeId |
 | `value` | Typed value |
 | `unit` | UCUM-compatible or otherwise explicitly governed unit |
 | `source_timestamp` | Timestamp assigned by the source, if available |
-| `received_timestamp` | Time eagent received the reading |
+| `received_timestamp` | Time eAgent received the reading |
 | `quality` | Good, uncertain, bad, stale or source-specific mapping |
 | `status_code` | Original protocol status where available |
 | `connector_id` | Connector instance and version |
@@ -614,7 +614,7 @@ Do not automatically convert an anomaly diagnosis into a learned action procedur
 
 **Priority:** P1 / begins in Month 0  
 **Primary window:** Months 0-4, then continuous  
-**Outcome:** An outside team can understand, reproduce and challenge eagent's behaviour.
+**Outcome:** An outside team can understand, reproduce and challenge eAgent's behaviour.
 
 Observability and evaluation should begin before the industrial connector work. They are how the team will know whether learning and monitoring improvements actually work.
 
@@ -642,7 +642,7 @@ Expose Prometheus metrics for runtime health and aggregate costs, including mode
 
 ## 6.2 Build a reproducible evaluation harness
 
-Create a versioned test package that can run against a pinned eagent build and a pinned local model endpoint. Keep separate suites for:
+Create a versioned test package that can run against a pinned eAgent build and a pinned local model endpoint. Keep separate suites for:
 
 **A. Procedure learning**
 - false promotion;
@@ -766,7 +766,7 @@ Define what may leave an asset or site. Raw telemetry, operator feedback, mainte
 
 **Priority:** P0 (the owner's priority)  
 **Primary window:** first  
-**Outcome:** eagent's answers carry claims a program has checked; the reasoning strategy for a request is chosen by
+**Outcome:** eAgent's answers carry claims a program has checked; the reasoning strategy for a request is chosen by
 measured results, not by fixed rules; a hard step can be attempted several ways and the best kept by checks.
 
 ## 8.1 Baseline
@@ -833,7 +833,7 @@ recorded reason.
 
 ## 8.7 The structured-answer fixes
 
-- **Keep a schema's property order through restatement.** vLLM constrains to the order given, and eagent's maps lose
+- **Keep a schema's property order through restatement.** vLLM constrains to the order given, and eAgent's maps lose
   it (found in L2 phase 2).
 - **Let `calculate` be off per instance** (done, #74), and the learn analyser work under a scoped pearl token.
 
@@ -854,14 +854,14 @@ for numbers and names.
 
 **Priority:** P0 (the owner's priority), after G  
 **Primary window:** after G's suite and attempts exist  
-**Outcome:** eagent writes correct, tested code on the local model, on more kinds of change, measured fairly against
+**Outcome:** eAgent writes correct, tested code on the local model, on more kinds of change, measured fairly against
 other agents. It is the developer of FVLLMP's L2 teams.
 
 ## 9.1 Baseline (the coding plan, steps 1 to 5 done)
 
 - **Coding tools:** read, search, edit, write, build, test, diff, eval, history, os_doc, outline, read_function,
   replace_function, callers (xref).
-- **The staged driver** (locate, edit, check, fix, commit; the program owns the end) runs as a script beside eagent.
+- **The staged driver** (locate, edit, check, fix, commit; the program owns the end) runs as a script beside eAgent.
 - **Round 3:** 18 of 24 cards; fastest; clean failures.
 - **The limits round 3 showed:**
   - knowledge the model lacks (OS process groups, t8);
@@ -870,16 +870,16 @@ other agents. It is the developer of FVLLMP's L2 teams.
 
 ## 9.2 A fair, larger benchmark
 
-- **One round, every contender run under the same protocol:** eagent, Claude Code, Hermes. Same cards, model, tools,
+- **One round, every contender run under the same protocol:** eAgent, Claude Code, Hermes. Same cards, model, tools,
   time and judge; at least three repetitions; preregistered scoring; raw logs and diffs kept.
 - **More and broader cards:**
   - at least 20, from more than one code base;
   - kinds: bug, feature, tests, refactor, concurrency, cross-module.
 - **Some non-Erlang cards** (Python, JavaScript) as a separate track.
 
-## 9.3 The driver inside eagent
+## 9.3 The driver inside eAgent
 
-**Move the staged driver into eagent** as a job kind with its own API: a card in, a branch with commits out. Then
+**Move the staged driver into eAgent** as a job kind with its own API: a card in, a branch with commits out. Then
 FVLLMP's L2 (`l2flow`, its phase 3) and any owner can use it, and its runs are traced and learnable.
 
 ## 9.4 Understanding the code base before editing
@@ -915,14 +915,14 @@ FVLLMP's L2 (`l2flow`, its phase 3) and any owner can use it, and its runs are t
 
 ## 9.9 Acceptance
 
-1. The fair benchmark is published with every contender in the same round, and eagent's pass rate is stated with its
+1. The fair benchmark is published with every contender in the same round, and eAgent's pass rate is stated with its
    denominator and spread.
-2. The driver runs as an eagent job; `l2flow` phase 3 uses it.
+2. The driver runs as an eAgent job; `l2flow` phase 3 uses it.
 3. No commit references a function that doesn't exist (xref in the checks).
 4. Tests are written before the fix on cards with stated acceptance; the mutation check rejects a weak test.
 5. Pass rate on the larger card set improves over the round-3 baseline, on the same protocol.
 
-**Release gate H:** eagent is the default developer for at least one kind of card in an L2 team, on the owner's
+**Release gate H:** eAgent is the default developer for at least one kind of card in an L2 team, on the owner's
 decision, with its results measured as above.
 
 ---
@@ -934,7 +934,7 @@ This sequence intentionally overlaps observability with foundational learning wo
 | Period | Main objective | Concrete milestone |
 |---|---|---|
 | First (owner's priority) | Reasoning measured and checked (G) | Reasoning suite, checked claims, strategy by evidence, N attempts, plans as data, schema order |
-| Then | Coding capability (H) | Fair benchmark, driver inside eagent, repository map, tests first, knowledge checks, learning from cards |
+| Then | Coding capability (H) | Fair benchmark, driver inside eAgent, repository map, tests first, knowledge checks, learning from cards |
 | Month 0-1 | Establish baseline and learning controls | Evidence ledger, risk classes, default promotion policy, failure-injection tests, architecture decisions |
 | Month 1-2 | Make procedures versioned and explainable | Shadow validation, immutable versions, dependency invalidation, quarantine/retirement, procedure diagnostics |
 | Month 1-3 | Make runtime measurable | OpenTelemetry traces, metrics, reproducible evaluation harness, operational recovery tests |
@@ -1095,7 +1095,7 @@ The implementation order should protect that idea:
 - Fourth, introduce actions only behind deterministic policy, approval and safety controls.
 - Finally, let compatible assets share candidate knowledge without sharing authority.
 
-A successful 12-month result is not “eagent supports every industrial protocol.” It is a reproducible deployment where one industrial owner agent monitors a real asset, detects and explains abnormal conditions, handles model outages, safely reuses validated routines, and cannot act outside its authorized envelope.
+A successful 12-month result is not “eAgent supports every industrial protocol.” It is a reproducible deployment where one industrial owner agent monitors a real asset, detects and explains abnormal conditions, handles model outages, safely reuses validated routines, and cannot act outside its authorized envelope.
 
 That would be a credible foundation for fleet-scale owner agents and a substantially stronger product story than a broad feature checklist.
 
@@ -1105,7 +1105,7 @@ That would be a credible foundation for fleet-scale owner agents and a substanti
 
 The following public repository materials informed the baseline statements. Proposed requirements and sequencing in this document are recommendations, not claims that these features are already implemented.
 
-1. eagent repository and README: <https://github.com/quanterall/eagent>
+1. eAgent repository and README: <https://github.com/quanterall/eagent>
 2. STEM pipeline and procedure lifecycle: <https://github.com/quanterall/eagent/blob/main/docs/STEM.md>
 3. Fast-path implementation and safety comments: <https://github.com/quanterall/eagent/blob/main/apps/agents/src/fast_path.erl>
 4. Procedure store: <https://github.com/quanterall/eagent/blob/main/apps/agents/src/procedure_store.erl>

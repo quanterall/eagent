@@ -231,7 +231,7 @@ code_change(_OldVsn, State, _Extra) -> {ok, State}.
 %% -- Built-in tools ----------------------------------------------------------------
 
 predefined_tools() ->
-    Ext = maps:from_list([{N, S} || {N, S, _} <- eagent_ext:tools()]),
+    Ext = maps:from_list([{element(1, T), element(2, T)} || T <- eagent_ext:tools()]),
     maps:merge(maps:merge(eagent_owner_tools:schemas(), Ext), builtin_tools()).
 
 builtin_tools() ->

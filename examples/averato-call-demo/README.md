@@ -3,7 +3,7 @@
 Act 4 of the demo video. In TechUPGRADE's reactor room a reactor switch hangs:
 1. **The call:** the technician (Ivan) and the senior engineer (Peter) talk in a group call in the Averato Messenger.
 2. **The agent joins:** Peter adds the vacuum pump P-301's owner agent and asks it for the pump's state.
-3. **It listens:** it hears the rest of the call (its audio, transcribed on his eagent's computer), and proposes what
+3. **It listens:** it hears the rest of the call (its audio, transcribed on his eAgent's computer), and proposes what
    to do, from its readings, its history and its maintenance log.
 4. **The decision:** Peter approves in the chat, Ivan frees the valve, and the agent confirms from the readings that
    it worked.
@@ -13,7 +13,7 @@ TechUPGRADE's real instances are not touched.
 
 ## What it needs
 
-- **eagent 0.3 or later**, and the companion `eagent-peer` with a speech-to-text server: `WHISPER_URL` (any
+- **eAgent 0.3 or later**, and the companion `eagent-peer` with a speech-to-text server: `WHISPER_URL` (any
   OpenAI-compatible `/audio/transcriptions`, such as Whisper on a GPU) and `WHISPER_LANGUAGE=en`.
 - **Two phones** in the Averato Messenger (the test city until averato.com has protocol 2.1): Peter's, which pairs
   the agent, and Ivan's.

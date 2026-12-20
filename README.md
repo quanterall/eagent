@@ -1,11 +1,11 @@
-# eagent
+# eAgent
 
 Adaptive agents that learn over time, one instance per target: a device, a software component, a component of a
 plant, or a person. Each instance knows its target's documentation and history, collects its metrics, watches it on
 its own, and raises an alert with an analysis when something is abnormal. It answers routine requests from
 procedures it learned, without a model, and uses a local model only for what needs thinking.
 
-eagent is one Erlang/OTP node and one rebar3 project. It runs entirely on your own hardware.
+eAgent is one Erlang/OTP node and one rebar3 project. It runs entirely on your own hardware.
 
 **What it's used for:**
 - **owner agents** for devices and software components: monitoring, diagnoses, maintenance and improvement
@@ -13,34 +13,34 @@ eagent is one Erlang/OTP node and one rebar3 project. It runs entirely on your o
 - **a coding agent** on a local model, with a sandbox, coding tools and Lean 4 proofs. On our local comparison it
   passed 18 of 24 Erlang tasks, against Claude Code's 15 and Hermes' 18 on the same model. That's a small comparison
   for our own decision, not a general benchmark: eight tasks on one code base, one local model (Qwen3-Coder-Next),
-  three runs each, and eagent's figure is from a later round, after its tools were improved
+  three runs each, and eAgent's figure is from a later round, after its tools were improved
   ([docs/BENCHMARK.md](docs/BENCHMARK.md));
 - and, as a courtesy for anyone trying it, **a small private chat assistant** in one command (below).
 
 **The main interface is a command prompt,** `eagent`, integrated with byobu: ask an instance in plain text, and
 use commands for everything else (below). The web pages (the admin dashboard, the chat) are there beside it.
 
-**One cluster over all your machines.** eagent runs as an Erlang cluster and uses the resources of every node in it:
+**One cluster over all your machines.** eAgent runs as an Erlang cluster and uses the resources of every node in it:
 model calls go to the node with the most free model capacity, a new instance is placed on the node with the most
 room, and any node answers any request.
 
 **How it got here,** from a device's owner agent to a coding agent: [docs/HISTORY.md](docs/HISTORY.md).
 
-**eagent and FVLLMP.** eagent was developed on the infrastructure of the FVLLMP federation, a local AI stack whose
-independent nodes share capacity without a central point. eagent is FVLLMP's layer 3 (L3): the owner agents of
+**eAgent and FVLLMP.** eAgent was developed on the infrastructure of the FVLLMP federation, a local AI stack whose
+independent nodes share capacity without a central point. eAgent is FVLLMP's layer 3 (L3): the owner agents of
 components and devices. It runs on its own, but **its full potential needs an FVLLMP node:** at least L0 (the
 machines) and L1 (FVLLMP: models, router, memory, federation), plus L2 (development teams and audit) to automate the
-development process. What each layer gives eagent: [docs/FVLLMP.md](docs/FVLLMP.md). FVLLMP's website:
+development process. What each layer gives eAgent: [docs/FVLLMP.md](docs/FVLLMP.md). FVLLMP's website:
 [fvllmp.quanterall.com](https://fvllmp.quanterall.com).
 
 <p align="center"><img src="docs/img/fvllmp-stack.svg" width="760" alt="The FVLLMP stack: L4 the application (uses the stack); L3 component-owner agents, eagent (open source); L2 development teams and audit, L1 FVLLMP's services, L0 the machines (to come)"></p>
 
-FVLLMP is being open-sourced layer by layer, and eagent (L3) is the first published. eagent also runs without the
+FVLLMP is being open-sourced layer by layer, and eAgent (L3) is the first published. eAgent also runs without the
 layers below it: one machine and a local model server.
 
 ## In real use: TechUPGRADE
 
-eagent isn't a demo. In TechUPGRADE ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)), an
+eAgent isn't a demo. In TechUPGRADE ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)), an
 engineering project, it runs as the owner agent of real hardware and software: 19 instances, each with its documentation, its metrics and the engineer or manager responsible for it.
 
 - **Device owners for the reactor and the reactor room** (Theta 5 kW): reactors R-101 and R-201, condenser C-501,
@@ -51,7 +51,7 @@ engineering project, it runs as the owner agent of real hardware and software: 1
 - **Component owners for software:** the **Scenario Manager**, the turbine controller's firmware, and the
   platform's digital twin of the turbine.
 
-**How it runs.** The 19 instances run in the FVLLMP pilot's eagent cluster of two NVIDIA DGX Sparks, all of them
+**How it runs.** The 19 instances run in the FVLLMP pilot's eAgent cluster of two NVIDIA DGX Sparks, all of them
 today on one of the two machines, on local models only. Each instance has a person responsible for it, who reads its alerts and decides on its proposals.
 
 **What an owner does, day to day:**
@@ -78,7 +78,7 @@ On a Linux laptop or computer with Docker:
 curl -fsSL https://raw.githubusercontent.com/quanterall/eagent/main/install.sh | sh
 ```
 
-[install.sh](install.sh) downloads eagent's source, builds it in Docker, and starts it with a small local model and
+[install.sh](install.sh) downloads eAgent's source, builds it in Docker, and starts it with a small local model and
 the [Averato Messenger](https://averato.com) companion. It also creates a first assistant. Then:
 - **To chat with it from your phone,** run it with the pairing code the messenger shows (Chats, AI agent, On my
   computer): `… | sh -s -- --pair AV2-…`.
@@ -89,11 +89,11 @@ again to upgrade; it prints how to stop, start and remove it.
 
 ## Your own chat assistant, in one command
 
-eagent can run as a small, private ChatGPT-like service on your own computer: a chat page, your own documents to
+eAgent can run as a small, private ChatGPT-like service on your own computer: a chat page, your own documents to
 ask about, and a model that runs locally. Nothing leaves your computer.
 
-This chat is a courtesy for anyone who downloads eagent and wants to try it: the quickest way to see it work. It isn't
-what eagent is for, and we don't use it ourselves; the owner agents and the coding agent are eagent's purpose
+This chat is a courtesy for anyone who downloads eAgent and wants to try it: the quickest way to see it work. It isn't
+what eAgent is for, and we don't use it ourselves; the owner agents and the coding agent are eAgent's purpose
 (see [docs/HISTORY.md](docs/HISTORY.md)).
 
 ```sh
@@ -110,7 +110,7 @@ Then open **http://localhost:8080**.
   network and no access to your files.
 - **The model:** Qwen2.5-3B on the CPU by default. It's small: for better answers, use a bigger model or one you
   already run (Ollama, vLLM, LM Studio, any OpenAI-compatible server), set in `.env`; see `.env.example`.
-- **Private by default:** eagent listens on `127.0.0.1` only. The chat itself is the read-only part of eagent:
+- **Private by default:** eAgent listens on `127.0.0.1` only. The chat itself is the read-only part of eAgent:
   it uses no tool that changes anything, and nothing it's asked is learned.
 - **The admin dashboard** is at `/eagents`, with its token kept in the data volume:
   `docker compose exec eagent cat /data/admin_token`.
@@ -122,7 +122,7 @@ CPU with the default model.
 
 Every request goes through STEM's eight phases, per instance
 (`eagent_pipeline`), after the STEM Agent paper
-([arXiv:2603.22359](https://arxiv.org/abs/2603.22359)); how eagent follows it and where it differs:
+([arXiv:2603.22359](https://arxiv.org/abs/2603.22359)); how eAgent follows it and where it differs:
 [docs/STEM.md](docs/STEM.md).
 
 | Phase | What happens |
@@ -183,7 +183,7 @@ Dockerfile         the image the FVLLMP stack runs
 docker/            seccomp-sandbox.json: the container profile code runs need
 ```
 
-## The prompt: eagent at the terminal
+## The prompt: eAgent at the terminal
 
 ```
 $ eagent
@@ -195,7 +195,7 @@ blocked line (X200 manual). Check the outlet valve position first; don't raise t
 eagent:ex-pump> /good
 ```
 
-`eagent` is how we work with eagent day to day: one Python file, standard library only.
+`eagent` is how we work with eAgent day to day: one Python file, standard library only.
 - **Plain text asks the current instance;** `/use` switches instance.
 - **Commands do the rest:**
   - `/good` and `/bad` teach it from its answers, and `/why` shows how an answer was reached;
@@ -204,7 +204,7 @@ eagent:ex-pump> /good
   - `/cluster` and `/top` show the cluster's load.
 - **byobu:**
   - prefix + **e** opens the prompt in its own window, prefix + **E** the cluster's live load;
-  - the status line shows eagent's health, each node's load and the open alerts, for example `eagent:✓ ⛁.6█ .1▁ 3⚠`.
+  - the status line shows eAgent's health, each node's load and the open alerts, for example `eagent:✓ ⛁.6█ .1▁ 3⚠`.
 - **The same commands work from scripts:** `eagent status`, `eagent top`, `eagent cluster`.
 
 **Setting it up:** `tools/cli/install.sh http://127.0.0.1:8080`, then put your token in `~/.config/eagent/token`
@@ -212,7 +212,7 @@ eagent:ex-pump> /good
 
 ## One cluster over several machines
 
-eagent's nodes join over Erlang distribution and share their work. Each node decides where work goes from what every
+eAgent's nodes join over Erlang distribution and share their work. Each node decides where work goes from what every
 node has free at that moment, and **there's no central coordinator:** every node asks the others for their load every
 5 seconds.
 
@@ -231,18 +231,18 @@ distribution port and optional TLS. Two nodes on one machine, to try it: [exampl
 
 ## Build and run
 
-There are three ways to run eagent, from the simplest:
+There are three ways to run eAgent, from the simplest:
 
 | | needs | for |
 |---|---|---|
 | [A. The chat assistant](#your-own-chat-assistant-in-one-command) | Docker | a private chat with your documents; nothing to build |
-| [B. eagent's image](#b-eagents-image) | Docker, a model server | owner agents and the API, without installing Erlang |
-| [C. From source](#c-from-source) | Erlang/OTP 27, rebar3 | developing eagent |
+| [B. eAgent's image](#b-eagents-image) | Docker, a model server | owner agents and the API, without installing Erlang |
+| [C. From source](#c-from-source) | Erlang/OTP 27, rebar3 | developing eAgent |
 
 Every way needs **a model** behind an OpenAI-compatible API: llama.cpp, vLLM, Ollama, LM Studio or similar, on your
-own machine. eagent never calls a service on the internet.
+own machine. eAgent never calls a service on the internet.
 
-### B. eagent's image
+### B. eAgent's image
 
 ```sh
 git clone <this repository> eagent && cd eagent
@@ -260,8 +260,8 @@ docker run -d --name eagent \
 
 - **The model:** set `VLLM_BASE_URL` and `LLM_MODEL` to your model server. The example above is Ollama on the same
   machine. A container can't reach a server that listens on `127.0.0.1` only, which is Ollama's default: start
-  Ollama with `OLLAMA_HOST=0.0.0.0`, or run eagent with `--network host` and use `http://127.0.0.1:11434/v1`.
-- **The seccomp profile** lets the sandbox confine code runs. Without it eagent still runs, but the sandbox stays off
+  Ollama with `OLLAMA_HOST=0.0.0.0`, or run eAgent with `--network host` and use `http://127.0.0.1:11434/v1`.
+- **The seccomp profile** lets the sandbox confine code runs. Without it eAgent still runs, but the sandbox stays off
   and says why.
 - **Sign in** at http://localhost:8080/login with the admin token, which is made at the first start:
   `docker exec eagent cat /data/admin_token`.
@@ -298,7 +298,7 @@ Then open **http://localhost:8080/login**. The admin token is in `data/admin_tok
 | `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_MODEL` | none | embeddings for documents and procedures; without them, documents are searched by their words only |
 | `AGENTS_PORT` | 8080 | the HTTP port |
 | `AGENTS_API_TOKEN` | made once, kept in `data/admin_token` | the operator's token |
-| `AGENTS_DATA_DIR` | `./data` | everything eagent keeps: instances, documents, procedures, metrics, its database |
+| `AGENTS_DATA_DIR` | `./data` | everything eAgent keeps: instances, documents, procedures, metrics, its database |
 | `AGENTS_DOCS_DIR` | `$AGENTS_DATA_DIR/documents` | documents kept whole, with their versions |
 | `SANDBOX_ENABLED` | on where it can be confined | code runs in the sandbox |
 | `MQTT_ENABLED` | false | device metrics over MQTT (needs a broker) |
@@ -333,14 +333,14 @@ make test-browser    # the admin pages in Chromium, against a node from the imag
 
 ### On an FVLLMP node
 
-eagent runs as one of an FVLLMP node's services, behind its router and beside its embeddings and memory services:
+eAgent runs as one of an FVLLMP node's services, behind its router and beside its embeddings and memory services:
 [docs/FVLLMP.md](docs/FVLLMP.md).
 
 ## Sandbox
 
 Code runs in isolation (`apps/sandbox`, on
 [alcove](https://github.com/msantos/alcove)): Erlang, Elixir, Python, Lua,
-shell. Each run gets its own user namespace (uid 1000, eagent's user
+shell. Each run gets its own user namespace (uid 1000, eAgent's user
 outside, no capabilities once started), process and network namespaces (no
 network), a chroot into the image's read-only runtime root
 (`/opt/sandbox/root`; it writes only its work directory), an empty
@@ -355,7 +355,7 @@ sandbox stays off and says why; nothing runs unconfined.
 **From source** (not the Docker image), the sandbox needs two things the image has:
 - **its runtime root:** `make sandbox-root` builds it with Docker into `_build/sandbox-root`, and `run.sh` uses it
   (or set `SANDBOX_ROOT`);
-- **a host that lets eagent's user create user namespaces.** Ubuntu 24.04 restricts them with AppArmor
+- **a host that lets eAgent's user create user namespaces.** Ubuntu 24.04 restricts them with AppArmor
   (`kernel.apparmor_restrict_unprivileged_userns = 1`): the sandbox then says `cannot_confine`. Allow it for
   Erlang's VM only, with an AppArmor profile, for example `/etc/apparmor.d/eagent-beam`, then
   `sudo apparmor_parser -r /etc/apparmor.d/eagent-beam`. The profile names your `beam.smp`; find it with
@@ -370,18 +370,18 @@ sandbox stays off and says why; nothing runs unconfined.
   }
   ```
 
-Without them the sandbox stays off and says why; the rest of eagent works.
+Without them the sandbox stays off and says why; the rest of eAgent works.
 
 The `/sandbox` page (editor, examples, recent runs) and `/ws/sandbox`, and
 `GET /api/v1/sandbox/examples`, `POST /api/v1/sandbox/examples/:id/run`;
 in Erlang `sandbox_manager:execute/4`. Limits: `sandbox.app.src`
 (defaults and maxima), per request up to the maxima.
 
-## Formal verification: eagent and erlang-lean4
+## Formal verification: eAgent and erlang-lean4
 
 [erlang-lean4](https://github.com/quanterall/erlang-lean4) (Quanterall, Apache-2.0) is Lean 4 for Erlang/OTP
 systems. Its **lean-check** service checks Lean 4 proofs with Lean's kernel and Mathlib, over HTTP with a token.
-eagent uses it through the `formal_check` tool, so a model can prove a claim before it states it: a bound, a unit
+eAgent uses it through the `formal_check` tool, so a model can prove a claim before it states it: a bound, a unit
 conversion, a safety rule over every state of an interlock.
 
 - **Two ways to ask:** the model gives a theorem with its proof, and Lean checks it; or it gives only the statement,
@@ -397,7 +397,7 @@ conversion, a safety rule over every state of an interlock.
   statement says what the model meant, so the model quotes the proved statement in its answer for a person to read.
 
 The tool is off until a node sets `LEAN_CHECK_URL` (and the token). [examples/formal-check](examples/formal-check)
-starts lean-check beside eagent and shows both: proofs checked without a model, and instances that prove their
+starts lean-check beside eAgent and shows both: proofs checked without a model, and instances that prove their
 claims.
 
 ## NCM (local coarse-to-fine models)
@@ -464,7 +464,7 @@ text at once.
 - **Created** from JSON (title, text, tags, metadata) or from a file: Markdown, text, Word (.docx) and PDF, read in
   Erlang (`eagent_doc_extract`, `eagent_pdf`: the page tree, object streams, embedded fonts through their ToUnicode
   maps). A scan has no text to read (OCR it first); `pdftotext`, when the host has it, is tried only for a PDF
-  eagent can't read. A PDF or Word file is kept as its text.
+  eAgent can't read. A PDF or Word file is kept as its text.
 - **Searched** by its words, always, and by meaning when there is an embeddings endpoint; one result per document,
   with the passage and the section it is in.
 - **Edited** whole, by section (the body under a Markdown heading), by find and replace (a passage that occurs once,
@@ -486,7 +486,7 @@ curl -X PATCH -H 'Content-Type: application/json' $E/api/v1/knowledge/pump-x200/
 ## Selling and buying
 
 An instance can sell what its component offers and buy what it needs, over x402, MPP, ACP and UCP (`apps/commerce`;
-`eagent_commerce`). For now this is on test networks only. eagent holds no key: a buyer's payments are signed by a wallet
+`eagent_commerce`). For now this is on test networks only. eAgent holds no key: a buyer's payments are signed by a wallet
 outside it.
 
 ```json
@@ -500,7 +500,7 @@ outside it.
 ```
 
 - **Selling:**
-  - **Where buyers buy:** `/commerce/<instance>/x402`, `/mpp`, `/acp/...`, `/ucp/...`. These need no eagent token: the payment is what is checked.
+  - **Where buyers buy:** `/commerce/<instance>/x402`, `/mpp`, `/acp/...`, `/ucp/...`. These need no eAgent token: the payment is what is checked.
   - **Stock and sales** are kept per instance; each sale goes on its timeline.
   - **Tools:** `commerce_catalog`, `commerce_sales`, `commerce_sell` (a price or stock change, which waits for the owner when there is one).
   - **UCP with AP2 mandates:** add `"ap2": {"signer": {"url"}, "kid", "jwk", "trusted_keys": [{"kid", "jwk"}]}` to `sell`.
@@ -524,12 +524,12 @@ outside it.
     as `commerce_buy` would: quoted, within the limits, and approved by the owner unless the amount is under
     `auto_approve_below`. A rule orders again only after the stock was back at its level. Stock rises when a person
     enters what arrived (Catalog), not when it is paid. Shown in the Catalog tab's Reorder column.
-  - **Finding suppliers:** `commerce_discover {url}` reads a seller's catalog (an eagent instance's public
+  - **Finding suppliers:** `commerce_discover {url}` reads a seller's catalog (an eAgent instance's public
     `GET /commerce/<id>`: products, prices, what is available, where to buy over each protocol) or a UCP merchant's
     profile. `commerce_add_seller {name, url, protocol, note}` asks the owner to list it; nothing changes until they
     approve.
 - **On a test network for real:** with `COMMERCE_FACILITATOR_URL=https://x402.org/facilitator`, x402 and MPP `evm`
-  payments settle in test USDC on Base Sepolia. The buyer's key is in `tools/commerce/eagent-signer`, outside eagent.
+  payments settle in test USDC on Base Sepolia. The buyer's key is in `tools/commerce/eagent-signer`, outside eAgent.
   See [docs/commerce-testnet.md](docs/commerce-testnet.md).
 - **The dashboard's Commerce page** (`/eagents/commerce.html`): every instance that sells or buys, in tabs:
   - **Overview:** sales today and over 7 days, bought today, what awaits approval or a decision, low stock;
@@ -541,7 +541,7 @@ outside it.
 - **Refunds,** by a person: `POST /api/v1/instances/:id/commerce/refunds/:order {"reason", "amount"?, "restock"?,
   "transaction"?}` (or Refund on the Sales tab). A card-style charge is refunded by its PSP; a stablecoin sale by a
   transfer back from `pay_to`, signed by the seller's `commerce.sell.refund_signer` (`{"url", "token_env"?}`, a key
-  outside eagent); without one, pay it back yourself and give its `transaction`.
+  outside eAgent); without one, pay it back yourself and give its `transaction`.
 - **Notifications** about purchases come only in the Averato Messenger: a purchase to approve as a proposal card.
 - **Overview:** `GET /api/v1/instances/:id/commerce` returns what an instance sells (catalog, stock, last sales) and buys (last purchases).
   A payment whose answer was lost waits there (`unknown`) for a person:
@@ -549,14 +549,14 @@ outside it.
 
 ## State and backups
 
-eagent's state lives in ETS for reads and in Mnesia for durability
+eAgent's state lives in ETS for reads and in Mnesia for durability
 (`/data/mnesia`, `AGENTS_DB_DIR`, `eagent_db`): each ETS table has a
 `db_<table>` Mnesia table (disc_copies, same type) and writes only its
 changed rows, in one transaction, when it changes (metrics every minute).
 Earlier `.ets` snapshot files are moved in on the first start (renamed
 `.migrated`). `eagent_db:select/2` runs a match specification over a
 table's rows; `GET /api/v1/admin/store` lists the tables.
-Backups: eagent makes a consistent Mnesia backup on request
+Backups: eAgent makes a consistent Mnesia backup on request
 (`POST /api/v1/admin/backup`), for a backup script to archive with the rest
 of `/data` and read back to check it; a restore installs it as a fallback at
 the next start. Without `AGENTS_DB_DIR` (tests) the
@@ -586,7 +586,7 @@ alerts, waiting approvals, procedures by status, instances, VM memory.
 
 ## A2A: each instance an agent to other agents
 
-eagent speaks the [Agent2Agent protocol](https://a2a-protocol.org), version 1.0, over its JSON-RPC binding. Every
+eAgent speaks the [Agent2Agent protocol](https://a2a-protocol.org), version 1.0, over its JSON-RPC binding. Every
 instance is an A2A agent: other agents (any A2A client) can find it, ask it, and follow the task.
 
 | | |
@@ -603,7 +603,7 @@ curl -s http://localhost:8080/a2a/pump-01 \
                               "parts": [{"text": "What is the pressure now?"}]}}}'
 ```
 
-- **A task is an eagent job.** `SendMessage` waits for the answer, or returns at once with
+- **A task is an eAgent job.** `SendMessage` waits for the answer, or returns at once with
   `"configuration": {"returnImmediately": true}`; `GetTask` follows it. The answer is the task's artifact and its status
   message.
 - **A context is a conversation:** messages with the same `contextId`, or continuing a `taskId`, keep their history.
@@ -621,7 +621,7 @@ anyone, it answers there, and its alerts and approval requests come as messages 
 
 **On your own computer, with no public address** (the messenger's peer protocol, version 2): no open port, no
 domain, no certificate.
-1. Start the companion beside eagent: `docker compose --profile averato up -d` in the quickstart
+1. Start the companion beside eAgent: `docker compose --profile averato up -d` in the quickstart
    ([tools/peer](tools/peer)).
 2. In the messenger: Chats, AI agent, **On my computer**: it shows a pairing code, `AV2-…`.
 3. Pair the instance with it: `/averato pair AV2-…` in the prompt, or on the instance's page.
@@ -637,9 +637,9 @@ use the second way.
    shows the service address, the agent name (the instance's id) and the key, only then.
 2. In the messenger: Chats, AI agent, and enter the three values.
 
-The phone calls eagent directly at `/averato-agent/v1/agents/<instance>`. These paths take only the instance's
-Averato keys (no other eagent token works there) and answer only the messenger's origins (CORS;
-`EAGENT_AVERATO_ORIGINS`). eagent itself serves plain HTTP and isn't meant to face the internet: put a TLS reverse
+The phone calls eAgent directly at `/averato-agent/v1/agents/<instance>`. These paths take only the instance's
+Averato keys (no other eAgent token works there) and answer only the messenger's origins (CORS;
+`EAGENT_AVERATO_ORIGINS`). eAgent itself serves plain HTTP and isn't meant to face the internet: put a TLS reverse
 proxy in front of it that passes **only `/averato-agent/`**, and set `EAGENT_AVERATO_URL` to its address. With Caddy:
 
 ```
@@ -703,12 +703,12 @@ Background on the agents layer: `apps/agents/README.md`; on learn:
 
 ## Credits
 
-eagent stands on the work of others:
+eAgent stands on the work of others:
 
-- **[agents.erl](https://github.com/arthurcolle/agents.erl)** by **Arthur M. Collé** (MIT): eagent began from it.
+- **[agents.erl](https://github.com/arthurcolle/agents.erl)** by **Arthur M. Collé** (MIT): eAgent began from it.
   Its agents, tools and knowledge retrieval API were the starting point of `apps/agents` and `apps/models`.
-- **[ErlVectorDB](https://github.com/Modzer0/Erlvectordb)** by the **ErlVectorDB Contributors**: eagent's knowledge
-  bases were first kept in it. It has since been replaced by `apps/vecstore`, written for eagent, which still reads
+- **[ErlVectorDB](https://github.com/Modzer0/Erlvectordb)** by the **ErlVectorDB Contributors**: eAgent's knowledge
+  bases were first kept in it. It has since been replaced by `apps/vecstore`, written for eAgent, which still reads
   the stores ErlVectorDB wrote.
 - **[alcove](https://github.com/msantos/alcove)** by **Michael Santos** (ISC): the sandbox confines every code run
   with it.
@@ -719,7 +719,7 @@ Licences and notices in full: [NOTICE](NOTICE).
 
 ## Licence
 
-eagent is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Quanterall. The third-party code it
+eAgent is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Quanterall. The third-party code it
 contains keeps its own copyright and licence: see [NOTICE](NOTICE).
 
 Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: please report them privately, as

@@ -1,6 +1,6 @@
 # A device's owner: a pump that its instance watches
 
-A water pump sends its readings to eagent. Its instance answers the operator from those readings, and watches them on
+A water pump sends its readings to eAgent. Its instance answers the operator from those readings, and watches them on
 its own: when one leaves its normal range, the monitor opens an alert without calling the model, and the model is
 asked once what is going on and what to do.
 

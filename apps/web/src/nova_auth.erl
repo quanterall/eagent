@@ -377,7 +377,9 @@ unauthorized(Req) ->
             %% a browser opening a page: the sign-in page, then back here
             Path = maps:get(eagent_api_path, Req, cowboy_req:path(Req)),
             Back = case cowboy_req:qs(Req) of <<>> -> Path; Q -> <<Path/binary, "?", Q/binary>> end,
-            cowboy_req:reply(302, #{<<"location">> => <<"/login?return=", (uri_string:quote(Back))/binary>>}, Req);
+            %% an extension's sign-in page, when one answers for this request (eagent_ext sign_in)
+            SignIn = case eagent_ext:sign_in(Req) of default -> <<"/login">>; P -> P end,
+            cowboy_req:reply(302, #{<<"location">> => <<SignIn/binary, "?return=", (uri_string:quote(Back))/binary>>}, Req);
         false -> unauthorized1(Req, Headers)
     end.
 

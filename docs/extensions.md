@@ -26,14 +26,16 @@ Every key is optional.
 
 | key | what the core does with it |
 |---|---|
-| `tools` | Offers the tool to instances. `M:F(Name, Args)` runs it in the caller; the schema is in the built-in tools' form. |
-| `approval_kinds` | A decided approval of that kind calls `Module:approved(Action)` (`{ok, Result}`, else failed) or `Module:rejected(Action)`. |
+| `tools` | Offers the tool to instances. `M:F(Name, Args)` runs it in the caller; the schema is in the built-in tools' form. A fourth element, `#{read_only => true}`, says it only reads: the fast path may then learn procedures from it. |
+| `approval_kinds` | A decided approval of that kind calls `Module:approved(Action)` (`{ok, Result}`, else failed) or `Module:rejected(Action)`; when the module exports `approved/2` or `rejected/2`, those get the whole approval (instance, who decided, when) as the second argument. An `{error, Text}` is kept as the text. Like a write, the request expires (the owner's `expire_ms`). |
 | `profile_sections` | Accepts the section in a profile when `M:F(Value)` is true, else refuses it with the description. |
 | `routes` | Serves them, matched before the core's routes. |
 | `public_prefixes` | Paths needing no eAgent token: the handler checks its own credentials. |
 | `client_paths` | Paths (as their first segments) a client token may use with those methods; the handler keeps to the client's instances. |
 | `children` | Started under the `agents` supervisor, after the core's processes. |
 | `public_tools` | Its tools a public chat (anyone, not signed in) may use: they only read, and reach no person. |
+| `sign_in` | `{M, F}`: the sign-in page for a browser without a session, `M:F(Req)` returning a path or `default` (`/login`). |
+| `v1_paths` | `[{Top, Internal}]`: `/api/v1/<Top>/...` reaches the handlers' `Internal/...` path. |
 
 ## Listing and registering extensions
 

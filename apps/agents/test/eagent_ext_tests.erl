@@ -26,6 +26,8 @@ no_domain_in_a_core_release() ->
                                                 profile_sections]],
     ?assertEqual(none, eagent_ext:approval_kind(<<"commerce">>)),
     ?assertEqual(none, eagent_ext:tool(market_buy)),
+    ?assertEqual(default, eagent_ext:sign_in(#{})),
+    ?assertEqual(none, eagent_api_v1:internal(<<"/api/v1/commerce">>)),
     Core = maps:keys(eagent_owner_tools:schemas()),
     ?assertEqual([], [T || T <- Core, lists:member(T, [market_offers, market_buy, market_sell,
                                                        market_deals, market_decide])]).
@@ -61,7 +63,12 @@ a_domain_registers_itself() ->
     ?assertEqual(eagent_ext_test_ext, eagent_ext:approval_kind(<<"action">>)),
     [{<<"firewall">>, {eagent_ext_test_ext, valid}, _}] = eagent_ext:profile_sections(),
     ?assertEqual([<<"/ext-public/">>], eagent_ext:public_prefixes()),
-    ?assertEqual([{[<<"api">>, <<"ext">>], [<<"GET">>]}], eagent_ext:client_paths()).
+    ?assertEqual([{[<<"api">>, <<"ext">>], [<<"GET">>]}], eagent_ext:client_paths()),
+    %% its read-only tools feed the fast path; its sign-in page and its /api/v1 paths
+    ?assertEqual([<<"ext_echo">>], eagent_ext:read_only_tools()),
+    ?assert(fast_path:read_only(#{<<"tool">> => <<"ext_echo">>})),
+    ?assertEqual(<<"/auth/owner/">>, eagent_ext:sign_in(#{})),
+    ?assertEqual({ok, <<"/api/ext/findings/f1">>}, eagent_api_v1:internal(<<"/api/v1/findings/f1">>)).
 
 %% A listed module whose app the release leaves out: skipped, the rest loaded.
 one_not_in_the_release_is_skipped() ->

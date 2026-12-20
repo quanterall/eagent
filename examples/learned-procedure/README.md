@@ -1,6 +1,6 @@
 # A learned procedure: a routine question answered without the model
 
-An instance answers a routine question with the model once. When a person confirms the answer, eagent keeps the
+An instance answers a routine question with the model once. When a person confirms the answer, eAgent keeps the
 model's tool calls as a **procedure**, and answers the same question from it the next time: the same tool calls
 replayed, the readings of the moment filled in, **no model, in milliseconds**. A reading outside its normal range
 sends the question back to the model, because a routine answer must never hide an abnormal case.
@@ -43,7 +43,7 @@ A run (Qwen3-Coder-Next):
 
 ## What happens
 
-1. **The model answers** and its tool calls (here one `device_metrics` read) all succeed, so eagent keeps them as a
+1. **The model answers** and its tool calls (here one `device_metrics` read) all succeed, so eAgent keeps them as a
    new procedure. It isn't trusted yet: until it is, the model keeps answering.
 2. **A confirmation makes it trusted** (*committed*). A person's "helpful" does it at once; without one, the device's
    readings settling in range after the answer count as a confirmation too. Where an owner approves procedures,

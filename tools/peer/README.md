@@ -1,8 +1,8 @@
-# eagent-peer: chat with eagent's instances from your phone, with no public address
+# eagent-peer: chat with eAgent's instances from your phone, with no public address
 
-The companion for the Averato Messenger's peer protocol (version 2). It runs beside eagent on the same computer and
+The companion for the Averato Messenger's peer protocol (version 2). It runs beside eAgent on the same computer and
 carries each paired chat over a direct, encrypted WebRTC data channel to the person's phone. It needs no open
-port, no domain and no certificate. Pair an instance first: `/averato pair <code>` in eagent's prompt, with the
+port, no domain and no certificate. Pair an instance first: `/averato pair <code>` in eAgent's prompt, with the
 code the messenger shows under **On my computer**.
 
 ```sh
@@ -14,7 +14,7 @@ or, with the quickstart: `docker compose --profile averato up -d`.
 
 | setting | |
 |---|---|
-| `EAGENT_URL` | eagent, default `http://127.0.0.1:8080` |
+| `EAGENT_URL` | eAgent, default `http://127.0.0.1:8080` |
 | `EAGENT_API_TOKEN` or `EAGENT_TOKEN_FILE` | the operator's token: it reads the pairings |
 | `AVERATO_RV_URL` | the meeting point, default `wss://averato.com/ws/rv`; the test city: `wss://test-city.averato.com/ws/rv` |
 | `WHISPER_URL` | an OpenAI-compatible speech-to-text server (such as `http://127.0.0.1:8093/v1`), to listen to calls; without it the agent hears group messages only |
@@ -24,7 +24,7 @@ or, with the quickstart: `docker compose --profile averato up -d`.
 - **Meeting:** for each pairing it joins Averato's meeting point under the day's meeting ID, computed from the
   pairing secret, as the phone does. It answers the phone's offer once the phone's fingerprint proof checks out,
   and proves its own.
-- **Messages:** what the phone says goes to eagent's Averato API on this computer, as the pairing's key. eagent's
+- **Messages:** what the phone says goes to eAgent's Averato API on this computer, as the pairing's key. eAgent's
   answers, alerts and approval requests go back over the channel.
 - **Away:** when the phone is away and a reply is waiting, it sends a wake.
 - **Groups and calls (2.1):** it passes on the group's members, listening, and the owner's decisions, and shows the

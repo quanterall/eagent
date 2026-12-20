@@ -1,7 +1,7 @@
-# A neural network in Erlang, written by eagent
+# A neural network in Erlang, written by eAgent
 
-eagent, as a developer, writes a small neural network in plain Erlang in four cards, and the network then learns
-XOR. Each card goes through the [coding agent](../coding-agent): eagent finds where the change goes, makes it one
+eAgent, as a developer, writes a small neural network in plain Erlang in four cards, and the network then learns
+XOR. Each card goes through the [coding agent](../coding-agent): eAgent finds where the change goes, makes it one
 location at a time with its coding tools, the program runs the tests and hands failures back, and the program
 commits. The cards build on each other in one project.
 
@@ -17,11 +17,11 @@ cd ../neural-network
 - `project/`: where it starts. An empty `nn` module whose comment says how a network is represented, and an
   empty test module.
 - `cards/`: the four steps, each saying what to build.
-- `tests/`: each card's eunit tests. `run_card.py --tests` puts a card's file in the project before eagent starts and
-  puts it back as given before every check, so eagent has to make *these* tests pass, not tests of its own.
+- `tests/`: each card's eunit tests. `run_card.py --tests` puts a card's file in the project before eAgent starts and
+  puts it back as given before every check, so eAgent has to make *these* tests pass, not tests of its own.
 - `demo.sh`: the four cards in order (`../coding-agent/run_card.py`), then `xor.escript`, which trains the network
-  eagent wrote and shows its answers. It pauses a few seconds between steps for a screen recording (`PAUSE=0`
-  for none); `CHECK=local` runs the tests and the last step on this machine instead of in eagent's container.
+  eAgent wrote and shows its answers. It pauses a few seconds between steps for a screen recording (`PAUSE=0`
+  for none); `CHECK=local` runs the tests and the last step on this machine instead of in eAgent's container.
 
 **The model matters.** Coding needs a coding model: point the quickstart at one with `LLM_BASE_URL` and
 `LLM_MODEL` in its `.env`. The quickstart's default small model on a CPU can't plan these changes.
@@ -53,7 +53,7 @@ learn it, since its two classes can't be split by one straight line; a hidden la
 ## A run
 
 With Qwen3-Coder-Next as the coding model, each card passed its given tests, in one to six minutes each, and the
-network eagent wrote learns XOR:
+network eAgent wrote learns XOR:
 
 ```
 == The network eagent wrote learns XOR
@@ -76,7 +76,7 @@ model:
   are described as a recursion on the layers, which the model writes correctly; described as a fold, it didn't.
 - Card 2 shows how to use `rand:seed_s/2` and `rand:uniform_s/1`: without that, the model took the random state
   apart and passed half of it on.
-- Each card's tests are given (`tests/`). When eagent wrote its own, it once wrote too few, and a wrong `new/2`
+- Each card's tests are given (`tests/`). When eAgent wrote its own, it once wrote too few, and a wrong `new/2`
   passed its check.
 
 **A card doesn't pass every time.** A local model usually passes each card, but over four cards one may fail: in
@@ -86,7 +86,7 @@ again; `FROM=3 ./demo.sh` then carries on from card 3.
 
 ## Recording the video
 
-`./demo.sh` prints each card before eagent works on it, eagent's plan and edits, the program's checks, what changed,
+`./demo.sh` prints each card before eAgent works on it, eAgent's plan and edits, the program's checks, what changed,
 and finally the network learning. A run takes 15 to 30 minutes with a local coding model; the slow parts are the
 model's, and `PAUSE` adds a few seconds before each step for the viewer. Record it in pieces if you like: `FROM=n`
 starts at card n, on the project as the cards before left it.

@@ -1,14 +1,14 @@
 # Selling and buying on a test network: Base Sepolia
 
-eagent's instances can be paid in real test USDC on Base Sepolia, instead of its simulated ledger. Settlement goes
+eAgent's instances can be paid in real test USDC on Base Sepolia, instead of its simulated ledger. Settlement goes
 through an x402 facilitator: `https://x402.org/facilitator`, which needs no key and pays the gas. Two kinds of payment
 settle there: x402, and MPP's `evm` method (its credential is the same EIP-3009 transfer).
 
 Card-style tokens stay on the simulated ledger: ACP, UCP and MPP's `stripe` method. Stripe's test mode would need your
 Stripe keys.
 
-**It is test money only.** eagent settles on known test networks and nothing else: a mainnet network in the settings
-is dropped, with a warning. eagent holds no key; the buyer's test key is in `eagent-signer`, a separate program.
+**It is test money only.** eAgent settles on known test networks and nothing else: a mainnet network in the settings
+is dropped, with a warning. eAgent holds no key; the buyer's test key is in `eagent-signer`, a separate program.
 
 ## 1. Check, with no money
 
@@ -39,7 +39,7 @@ It prints the transaction's link on <https://sepolia.basescan.org>.
 
 ## 3. An instance that sells
 
-Start eagent with the facilitator:
+Start eAgent with the facilitator:
 
 ```sh
 COMMERCE_FACILITATOR_URL=https://x402.org/facilitator ./run.sh
@@ -56,7 +56,7 @@ A price in USD cents is paid as USDC at par, in its six decimals: 0.25 USD is 25
 
 ## 4. An instance that buys
 
-Run the signer, with the funded key and its own limits. They apply whatever eagent asks:
+Run the signer, with the funded key and its own limits. They apply whatever eAgent asks:
 
 ```sh
 SIGNER_TOKEN=<a long random string> tools/commerce/eagent-signer --key ~/.config/eagent/testnet.key \
@@ -73,7 +73,7 @@ The buyer's profile has an owner, and lists the seller and its own limits (in `u
                      "limits": {"usdc": {"per_purchase": 1000000, "per_day": 5000000}}}}
 ```
 
-eagent's own environment needs `SIGNER_TOKEN` too, so it can send the token.
+eAgent's own environment needs `SIGNER_TOKEN` too, so it can send the token.
 
 The instance buys with `commerce_buy`, and the owner approves with `/approve <id>`. The purchase's receipt, in
 `/commerce purchases`, carries the transaction hash.
@@ -81,7 +81,7 @@ The instance buys with `commerce_buy`, and the owner approves with `/approve <id
 ## AVERa on the Averato test city
 
 AVERa is the Averato Agent Ring's currency on the Averato Ledger, counted in millionths. It is paid over x402 like
-USDC, with the Averato gateway as the facilitator (their proposal of 17 December 2026; the test city only). eagent and
+USDC, with the Averato gateway as the facilitator (their proposal of 17 December 2026; the test city only). eAgent and
 `eagent-signer` never sign a chain transaction they cannot read: the agent signs an **authorization**, the gateway
 checks it against the chain (the agent registered, within its principal's ceiling) and settles the transfer.
 
@@ -129,14 +129,14 @@ send it yourself and record it: `{"reason": "…", "transaction": "0x…"}`.
 
 | | |
 |---|---|
-| **Test networks only** | eagent drops anything else; `eagent-signer` signs only the test USDC on a test network. |
-| **No key in eagent** | The key is in `eagent-signer`'s file (mode 600), on 127.0.0.1, behind a token. |
-| **Limits twice** | eagent's (per purchase, per day, per currency, the owner's approval), then the signer's (per payment, per day, payees). |
+| **Test networks only** | eAgent drops anything else; `eagent-signer` signs only the test USDC on a test network. |
+| **No key in eAgent** | The key is in `eagent-signer`'s file (mode 600), on 127.0.0.1, behind a token. |
+| **Limits twice** | eAgent's (per purchase, per day, per currency, the owner's approval), then the signer's (per payment, per day, payees). |
 | **The facilitator sees the payment only** | Payer, payee, amount, asset. No prompts and no documents. It is reached because you set `COMMERCE_FACILITATOR_URL`, even in local-only mode. |
 
 ## When a payment's answer is lost
 
-A settlement whose answer never comes back (a timeout, a server error) may have gone through. eagent never treats it
+A settlement whose answer never comes back (a timeout, a server error) may have gone through. eAgent never treats it
 as a failure, because the buyer could then pay again. It also never retries it to find out. A second try refused for
 "no funds" or "too late" proves nothing: the first try may be what used them up.
 

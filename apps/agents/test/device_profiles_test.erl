@@ -257,3 +257,24 @@ restart(M) ->
 
 wait(_, 0) -> ok;
 wait(F, N) -> case F() of true -> ok; false -> receive after 20 -> wait(F, N - 1) end end.
+
+%% Attaching owners that share a dependency (the Antodon team, 19 December 2026): each target's
+%% dependents are a set, so 20,000 owners under one site index in well under a second (a
+%% sorted list re-sorted on every put took minutes); relations/2 and unindex/2 still right.
+shared_dependency_index_test() ->
+    S0 = #{dependents => #{}, profiles => #{}},
+    Ids = [<<"own-", (integer_to_binary(I))/binary>> || I <- lists:seq(1, 20000)],
+    {Us, S1} = timer:tc(fun() ->
+                   lists:foldl(fun(Id, S) -> device_profiles:index(#{<<"id">> => Id, <<"depends_on">> => [<<"site">>]}, S) end,
+                               S0, Ids)
+               end),
+    ?assert(Us < 1_000_000),
+    #{dependents := #{<<"site">> := Set}} = S1,
+    ?assertEqual(20000, map_size(Set)),
+    Site = #{<<"id">> => <<"site">>},
+    Rel = device_profiles:relations(Site, S1#{profiles => maps:from_list([{I, #{<<"id">> => I}} || I <- lists:sublist(Ids, 3)])}),
+    ?assertEqual(lists:sort([<<"site">> | lists:sublist(Ids, 3)]), lists:sort(maps:keys(Rel))),
+    S2 = lists:foldl(fun(Id, S) -> device_profiles:unindex(#{<<"id">> => Id, <<"depends_on">> => [<<"site">>]}, S) end,
+                     S1, Ids),
+    ?assertEqual(#{}, maps:get(dependents, S2)).
+

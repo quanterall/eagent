@@ -2,7 +2,7 @@
 -include_lib("agents/include/agent_logging.hrl").
 -export([load/0, register/1, modules/0]).
 -export([tools/0, tool/1, approval_kind/1, profile_sections/0, routes/0, public_prefixes/0, client_paths/0,
-         children/0, event_handlers/0, notify_channel/1, public_tools/0]).
+         children/0, event_handlers/0, notify_channel/1, public_tools/0, read_only_tools/0, sign_in/1, v1_paths/0]).
 
 %% eAgent's extension points: what a domain brings to the core, so that the core names
 %% none of them. A domain (commerce, the market, the Averato network, a security
@@ -14,9 +14,10 @@
 %% is skipped, with a line in the log: a release has the domains it includes.
 %%
 %% extension() returns a map, each key optional:
-%%   tools            [{Name :: atom(), Schema :: map(), Run :: {M, F}}]: a tool for the
-%%                    instances, its schema in the built-in tools' form; M:F(Name, Args)
-%%                    runs it, in the caller
+%%   tools            [{Name :: atom(), Schema :: map(), Run :: {M, F}}], or with a fourth
+%%                    element #{read_only => true}: a tool for the instances, its schema in
+%%                    the built-in tools' form; M:F(Name, Args) runs it, in the caller; a
+%%                    read-only one may be learned by the fast path
 %%   approval_kinds   [{Kind :: binary(), Module}]: an approval of that kind, decided:
 %%                    Module:approved(Action) -> {Status, Out}, Module:rejected(Action)
 %%   profile_sections [{Section :: binary(), {M, F}, Description :: binary()}]: a profile's
@@ -34,6 +35,12 @@
 %%                    in the emitter's process: keep it short, or hand it on
 %%   notify_channels  [{Channel :: atom(), {M, F}}]: where a follow-up's answer goes when
 %%                    its notify is {Channel, ...}: M:F(Notify, Answer) (eagent_followups)
+%%   sign_in          {M, F}: the sign-in page for a browser without a session, M:F(Req) ->
+%%                    a path, or default (the token's page, /login); the first that answers
+%%   v1_paths         [{Top :: binary(), Internal :: binary()}]: /api/v1/<Top> is the handlers'
+%%                    Internal path (eagent_api_v1)
+%% Approval kinds: Module:approved/2 and rejected/2, given the whole approval as the second
+%% argument, are used when exported; an {error, Text} from approved is the result as given.
 %%
 %% Routes and children are read when the node starts; tools, approval kinds and profile
 %% sections may also be registered later (register/1).
@@ -62,7 +69,7 @@ register(Mod) ->
             case lists:member(Mod, Ms) of
                 true -> ok;
                 false ->
-                    E = Mod:extension(),
+                    E = maps:map(fun(sign_in, {_, _} = MF) -> [MF]; (_, V) -> V end, Mod:extension()),
                     persistent_term:put(?KEY, #{modules => Ms ++ [Mod],
                                                 map => maps:merge_with(fun(_, A, B) -> A ++ B end, M, E)}),
                     ?LOG_INFO("[ext] ~p: ~p", [Mod, maps:keys(E)]),
@@ -77,7 +84,7 @@ tools() -> part(tools).
 %% The registered tool of that name: {Schema, {M, F}}, or none.
 tool(Name) ->
     N = to_atom(Name),
-    case [{S, R} || {T, S, R} <- tools(), T =:= N] of
+    case [{S, R} || T0 <- tools(), {T, S, R} <- [{element(1, T0), element(2, T0), element(3, T0)}], T =:= N] of
         [X | _] -> X;
         [] -> none
     end.
@@ -96,6 +103,18 @@ client_paths() -> part(client_paths).
 children() -> part(children).
 event_handlers() -> part(event_handlers).
 public_tools() -> part(public_tools).
+
+%% The tools an extension says only read (the fast path may learn from them).
+read_only_tools() ->
+    [atom_to_binary(N) || {N, _, _, #{read_only := true}} <- tools()].
+
+%% A browser without a session: an extension's sign-in page for it, or default.
+sign_in(Req) ->
+    lists:foldl(fun({M, F}, default) -> case catch M:F(Req) of P when is_binary(P) -> P; _ -> default end;
+                   (_, Found) -> Found
+                end, default, [MF || MF <- part(sign_in)]).
+
+v1_paths() -> part(v1_paths).
 
 %% The handler of a follow-up's notify channel, or none.
 notify_channel(Channel) ->

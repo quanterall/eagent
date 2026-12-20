@@ -58,6 +58,9 @@
 -module(device_profiles).
 -behaviour(gen_server).
 
+-ifdef(TEST).
+-export([index/2, unindex/2, relations/2]).
+-endif.
 -export([start_link/0,
          put_profile/1, get_profile/1, list_profiles/0, delete_profile/1, delete_instance/1, relations_of/1,
          validate/1, build_prompt/1, build_prompt/2, prompt/1,
@@ -391,7 +394,12 @@ monitor(M) when is_map(M) ->
             [{<<"checks">>, L} || L =/= []];
         _ -> throw({invalid, <<"monitor.checks">>, <<"a list of requests">>})
     end,
-    maps:from_list(Bool(<<"enabled">>) ++ Bool(<<"analyze">>) ++ Checks ++
+    Judge = case maps:get(<<"judge">>, M, undefined) of
+        undefined -> [];
+        J when J =:= <<"last">>; J =:= <<"window">> -> [{<<"judge">>, J}];
+        _ -> throw({invalid, <<"monitor.judge">>, <<"last or window">>})
+    end,
+    maps:from_list(Bool(<<"enabled">>) ++ Bool(<<"analyze">>) ++ Checks ++ Judge ++
                    Int(<<"every_minutes">>, 1, 1440) ++ Int(<<"window_minutes">>, 1, 1440) ++
                    Int(<<"cooldown_minutes">>, 0, 10080));
 monitor(_) ->
@@ -662,17 +670,20 @@ code_change(_OldVsn, S, _Extra) -> {ok, S}.
 %% -- Internal -----------------------------------------------------------------
 
 %% Who depends on whom, kept as an index so nothing scans every profile:
-%% dependents => #{Id => [Ids whose depends_on names Id]}.
+%% dependents => #{Id => #{Dependent => true}}: a set per target, so that adding or removing
+%% one dependent costs O(log n) however many share the target (the Antodon team, 19 December
+%% 2026: with a sorted list, attaching n owners under one site was quadratic).
 index(#{<<"id">> := Id} = P, #{dependents := Dx} = S) ->
-    Dx1 = lists:foldl(fun(T, Acc) -> Acc#{T => lists:usort([Id | maps:get(T, Acc, [])])} end,
+    Dx1 = lists:foldl(fun(T, Acc) -> Acc#{T => (maps:get(T, Acc, #{}))#{Id => true}} end,
                       Dx, depends_on(P)),
     S#{dependents := Dx1}.
 
 unindex(#{<<"id">> := Id} = P, #{dependents := Dx} = S) ->
     Dx1 = lists:foldl(fun(T, Acc) ->
-                          case lists:delete(Id, maps:get(T, Acc, [])) of
-                              [] -> maps:remove(T, Acc);
-                              L -> Acc#{T => L}
+                          Set = maps:remove(Id, maps:get(T, Acc, #{})),
+                          case map_size(Set) of
+                              0 -> maps:remove(T, Acc);
+                              _ -> Acc#{T => Set}
                           end
                       end, Dx, depends_on(P)),
     S#{dependents := Dx1}.
@@ -684,7 +695,7 @@ depends_on(P) -> [T || T <- lists:usort(maps:get(<<"depends_on">>, P, [])), is_b
 %% map gives the same answer as over all profiles.
 relations(#{<<"id">> := Id} = P, #{profiles := Ps, dependents := Dx}) ->
     Named = depends_on(P) ++ [C || C <- maps:get(<<"consults">>, P, []), is_binary(C)],
-    maps:put(Id, P, maps:with(Named ++ maps:get(Id, Dx, []), Ps)).
+    maps:put(Id, P, maps:with(Named ++ maps:keys(maps:get(Id, Dx, #{})), Ps)).
 
 related_ids(P, S) -> eagent_owners:related_ids(P, relations(P, S)).
 

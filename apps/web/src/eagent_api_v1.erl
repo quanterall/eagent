@@ -70,24 +70,24 @@ to_internal(Top) ->
 %% {v1 top-level segment, earlier path}; longest earlier paths first, so
 %% public/1 picks /api/eagents/stats before /api/eagents.
 prefixes() ->
-    [{<<"sandbox">>,   <<"/api/v2/sandbox">>},
-     {<<"knowledge">>, <<"/api/knowledge/vector">>},
+    [{<<"knowledge">>, <<"/api/knowledge/vector">>},
      {<<"instances">>, <<"/api/profiles">>},
      {<<"devices">>,   <<"/api/devices">>},
      {<<"learning">>,  <<"/api/learning">>},
-     {<<"ncm">>,       <<"/api/ncm">>},
      {<<"webhooks">>,  <<"/api/webhooks">>},
      {<<"templates">>, <<"/api/templates">>},
      {<<"whoami">>,    <<"/api/whoami">>},
      {<<"callers">>,   <<"/api/callers">>},
-     {<<"averato">>,   <<"/api/averato">>},
      {<<"cluster">>,   <<"/api/cluster">>},
      {<<"public">>,    <<"/api/public">>},
      {<<"admin">>,     <<"/api/admin">>}] ++
     [{W, <<"/api/eagents/", W/binary>>}
      || W <- [<<"stats">>, <<"alerts">>, <<"monitor">>, <<"approvals">>,
-              <<"runs">>, <<"map">>, <<"tools">>, <<"examples">>, <<"prove">>, <<"run_code">>, <<"commerce">>]] ++
-    [{<<"health">>,    <<"/api/health">>}].
+              <<"runs">>, <<"map">>, <<"tools">>, <<"examples">>, <<"prove">>]] ++
+    [{<<"health">>,    <<"/api/health">>}] ++
+    %% the domains' own (eagent_ext v1_paths: the sandbox's, NCM's, the Averato network's,
+    %% commerce's, a product's console)
+    eagent_ext:v1_paths().
 
 join(Base, [])     -> Base;
 join(Base, [Tail]) -> <<Base/binary, "/", Tail/binary>>.

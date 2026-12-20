@@ -1,6 +1,6 @@
-# eagent buying and selling goods over x402
+# eAgent buying and selling goods over x402
 
-Two eagent instances trade spare parts for USDC with the
+Two eAgent instances trade spare parts for USDC with the
 [x402](https://docs.x402.org) payment protocol (version 2): one buys, the
 other runs the shop. Everything runs on this host: the payment network is
 simulated, and no real money is used.
@@ -24,10 +24,10 @@ simulated, and no real money is used.
 1. **The buyer is asked for parts.** The model reads the catalog through
    its API and checks the purchasing rules in its documentation. It then
    calls `POST /orders`.
-2. **eagent holds the order.** It's a write, and the instance has an owner,
-   so eagent queues it as an approval. Nothing is paid yet.
+2. **eAgent holds the order.** It's a write, and the instance has an owner,
+   so eAgent queues it as an approval. Nothing is paid yet.
 3. **The workshop lead approves**, on the dashboard or through
-   `POST /api/v1/approvals/:id/approve`. eagent then makes the call to the
+   `POST /api/v1/approvals/:id/approve`. eAgent then makes the call to the
    wallet proxy, and payment follows the x402 steps:
    - the shop answers **402** with `PAYMENT-REQUIRED`: amount, USDC on
      `eip155:84532`, the payee;
@@ -40,7 +40,7 @@ simulated, and no real money is used.
    is above the 25 USDC per-payment limit. The wallet refuses it even
    after a person approved the order.
 5. **The seller reacts.** It sees the sale, and its stock metric falls
-   below the minimum. eagent's monitor raises an alert and the seller's
+   below the minimum. eAgent's monitor raises an alert and the seller's
    model analyses it. The seller then proposes a restock, which waits for
    the shop owner.
 
@@ -48,7 +48,7 @@ simulated, and no real money is used.
 
 The safeguards don't depend on what the model does:
 
-- **eagent never holds a key.** The model sees prices, receipts and
+- **eAgent never holds a key.** The model sees prices, receipts and
   refusals, and only the wallet proxy can sign.
 - **Every purchase needs a person.** An order is an API write, so it waits
   for the instance owner's approval (`approval.writes`). A learned
@@ -85,7 +85,7 @@ stdin and is never written into a container.
 | File | What it is |
 |---|---|
 | `x402_demo.py` | shop (:8401), facilitator (:8402) and buyer's wallet proxy (:8403); standard library plus `eth-account` |
-| `run_demo.py` | the story, driving eagent's API (standard library) |
+| `run_demo.py` | the story, driving eAgent's API (standard library) |
 | `Dockerfile`, `up.sh` | the container (read-only, no capabilities, no published ports) and its start/stop |
 
 ## Towards real money
@@ -97,7 +97,7 @@ transaction hashes are made up. A testnet run would need four changes:
 - `FACILITATOR_URL` pointing at a real facilitator;
 - a funded Base Sepolia key in place of `Account.create()`;
 - the shop's payee set to your own address;
-- an exception in eagent's local-only outbound policy for the facilitator,
+- an exception in eAgent's local-only outbound policy for the facilitator,
   or the shop running outside it.
 
 Keep the wallet proxy as the only holder of the key.

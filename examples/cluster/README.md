@@ -1,6 +1,6 @@
-# Cluster: eagent on more than one node
+# Cluster: eAgent on more than one node
 
-eagent can run as several nodes that share their work. Each node decides where work goes by what each node has free
+eAgent can run as several nodes that share their work. Each node decides where work goes by what each node has free
 at that moment. There's no central coordinator: every node knows the others and asks them for their load every 5
 seconds.
 
@@ -22,7 +22,7 @@ learning.
 **What every node shows:**
 - **The instance list** contains all the cluster's instances, each with its `node`.
 - **`GET /api/v1/cluster`** (operator level) shows each node's load and where the next new instance would go.
-- **In the eagent prompt,** `/cluster` shows the same table, and byobu's status line shows how many nodes are up.
+- **In the eAgent prompt,** `/cluster` shows the same table, and byobu's status line shows how many nodes are up.
 
 ```
 $ eagent cluster
@@ -38,8 +38,8 @@ up, and requests for the missing node's instances answer `503` ("the instance's 
 
 ## Try it on one machine
 
-The example adds a second eagent, node b with its own data, to the [quickstart](../quickstart). `try.py` then shows
-the distribution through eagent's own API. Everything goes through node a, because any node accepts any request:
+The example adds a second eAgent, node b with its own data, to the [quickstart](../quickstart). `try.py` then shows
+the distribution through eAgent's own API. Everything goes through node a, because any node accepts any request:
 
 ```sh
 cd examples/cluster
@@ -91,7 +91,7 @@ for the other node, and those sent to the other node.
 
 ## On real machines
 
-Each node is an eagent container started with:
+Each node is an eAgent container started with:
 
 | variable | example | meaning |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Publish the distribution port and the API port only on the network the nodes sha
 (`ports: ["10.0.0.1:9370:9370", "10.0.0.1:8080:8080"]`), never on a public one.
 
 **The nodes share their tokens:** `AGENTS_API_TOKEN`, client tokens and person tokens must be the same on every node,
-because a forwarded request is authenticated by the node that answers it. A cluster is one eagent.
+because a forwarded request is authenticated by the node that answers it. A cluster is one eAgent.
 
 ### Security: what the cookie gives
 
@@ -130,12 +130,12 @@ every node.** So:
 
 ### An existing node joining a cluster
 
-eagent keeps its state in Mnesia, and a Mnesia store belongs to the node name it was made under: started under a new
+eAgent keeps its state in Mnesia, and a Mnesia store belongs to the node name it was made under: started under a new
 name, it would wait forever for its tables. `run.sh` handles this by itself. When the name in the store's
 `schema.DAT` differs from `EAGENT_NODE_NAME`, it does three things:
 1. backs the store up under the old name (kept as `<store>.before-<new name>`);
 2. renames the node in the backup;
-3. lets eagent install the backup at start.
+3. lets eAgent install the backup at start.
 
 The same happens when a node leaves a cluster. Here, node a's existing store went from `nonode@nohost` to
 `eagent@a.eagent` with all 19 tables.

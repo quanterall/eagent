@@ -1,6 +1,6 @@
-# eagent at the terminal
+# eAgent at the terminal
 
-`eagent` is a prompt for eagent's instances. It's one file using Python's standard library only; its document commands
+`eagent` is a prompt for eAgent's instances. It's one file using Python's standard library only; its document commands
 are `eagent-doc`, in Erlang.
 
 ```
@@ -54,7 +54,7 @@ install -m 600 /dev/null ~/.config/eagent/token && $EDITOR ~/.config/eagent/toke
 | --- | --- |
 | `/good` | The answer was right. It goes into the instance's learning, and the question becomes a *suggested* golden case. |
 | `/bad [the right answer]` | The answer was wrong. With the right answer, the question becomes a golden case that expects it. |
-| `/why` | How the answer was reached: the path (fast, from a learned procedure, or deep, through the model), the run id, the quality signals (read live data, used documentation, cited a source, an unfounded value), each phase with its time, and the tools called, failed ones marked. Tool arguments and results aren't recorded by eagent, so they aren't shown. |
+| `/why` | How the answer was reached: the path (fast, from a learned procedure, or deep, through the model), the run id, the quality signals (read live data, used documentation, cited a source, an unfounded value), each phase with its time, and the tools called, failed ones marked. Tool arguments and results aren't recorded by eAgent, so they aren't shown. |
 | `/again` | Ask the same question again in a fresh conversation, to compare the answers. |
 
 `/good` and `/bad` apply to the last answer of this session, even after `/use`.
@@ -90,7 +90,7 @@ runs on its own, with `-i <instance>` or `-d <domain>`.
 | command | what it does |
 | --- | --- |
 | `/doc list [tag]` | The documents, newest change first: id, version, when, by whom, title, tags. |
-| `/doc search <words>` | The best documents for the words, one line each: score, id, the section, the passage. By the words, and by their meaning when eagent has an embeddings model. |
+| `/doc search <words>` | The best documents for the words, one line each: score, id, the section, the passage. By the words, and by their meaning when eAgent has an embeddings model. |
 | `/doc show <doc> [-s <heading>] [-v <n>]` | The text: all of it, one section, or an earlier version. |
 | `/doc new <title> [file]` | A new Markdown document, from the file or typed (end with a line holding only `.`). |
 | `/doc upload <file> [doc]` | A file as a new document: Markdown, text, Word (.docx) or PDF, kept as its text. With `<doc>`, a new version of that one. |
@@ -141,18 +141,18 @@ and `/approve <id>`.
 | `/create <template> <id> [name=value ...]` | A new instance from a template, with values for its `{placeholders}`. |
 | `/stats [1h\|24h\|7d\|30d]` | Totals over the window (default 24 h), and per instance: runs, fast and deep answers, the share answered locally, unfounded values. |
 | `/whoami` | Whose token this is, and whether it may decide approvals. |
-| `/status` | eagent's health: up how long, how many open alerts. |
-| `/cluster` | The eagent nodes ([examples/cluster](../../examples/cluster)): each node's state, instances, model calls and jobs in use, load per CPU, free memory, model and score, and where the next new instance would go. |
+| `/status` | eAgent's health: up how long, how many open alerts. |
+| `/cluster` | The eAgent nodes ([examples/cluster](../../examples/cluster)): each node's state, instances, model calls and jobs in use, load per CPU, free memory, model and score, and where the next new instance would go. |
 | `/top [seconds]` | Every node's load, live, redrawn every 2 s (or the given interval) until `q` or Ctrl-C: state, score, instances, model; model calls in use against the node's slots, with the rate of calls run, run for other nodes and sent away; jobs; CPU load; free memory; where the next new instance goes. |
 
 ## Without an instance
 
-These two use eagent's tools directly, without a model. They need the operator's token.
+These two use eAgent's tools directly, without a model. They need the operator's token.
 
 | command | what it does |
 | --- | --- |
 | `/prove <statement> [-- lemma; lemma]` | lean-check's proof search for a Lean statement: `valid` with the statement as Lean understood it and the proof found, or `not proved` with a counterexample when one is found. Lemmas are hint terms for the search. Takes from a few seconds up to about two minutes. |
-| `/run <language> [file]` | Run a program in eagent's sandbox: python, erlang (an escript with `main(_)`), elixir, lua or shell. Without a file, type the program and end it with a line holding only `.`. You get the output, exit status and time. The sandbox has no network and no host files, and limits of 256 MB, 60 s and 1 MB of output. |
+| `/run <language> [file]` | Run a program in eAgent's sandbox: python, erlang (an escript with `main(_)`), elixir, lua or shell. Without a file, type the program and end it with a line holding only `.`. You get the output, exit status and time. The sandbox has no network and no host files, and limits of 256 MB, 60 s and 1 MB of output. |
 
 ```
 eagent:-> /prove theorem t (x : ℝ) : x ^ 2 - 6 * x + 10 > 0 -- sq_nonneg (x - 3)
@@ -199,8 +199,8 @@ Errors give exit status 1 with a message such as `eagent: GET /devices/x/metrics
 
 - **prefix + e** opens the prompt in a new window named `eagent`;
 - **prefix + E** opens the cluster's live load (`eagent top`) in a new window named `eagent-top`;
-- **a status-line item** shows eagent's health and the number of open alerts, refreshed every 30 s: `eagent:✓`,
-  `eagent:✓ 3⚠` with alerts, `eagent:✗` when eagent can't be reached. In a cluster it adds each node's load as one
+- **a status-line item** shows eAgent's health and the number of open alerts, refreshed every 30 s: `eagent:✓`,
+  `eagent:✓ 3⚠` with alerts, `eagent:✗` when eAgent can't be reached. In a cluster it adds each node's load as one
   bar, its score from empty to full: `eagent:✓ ⛁.6█ .1▁ 3⚠` (node `…@10.0.0.1` busy, `…@10.0.0.2` idle; a down
   node shows `✗`).
 
@@ -211,7 +211,7 @@ It switches on the status line's `custom` slot, keeping a backup of your status 
 
 ## The API behind each command
 
-The prompt only calls eagent's public API (`/api/v1`, described in `/api/v1/openapi.json`), so a team's limits and
+The prompt only calls eAgent's public API (`/api/v1`, described in `/api/v1/openapi.json`), so a team's limits and
 scopes apply to it as to any client:
 
 | commands | API |

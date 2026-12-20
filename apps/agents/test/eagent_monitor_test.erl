@@ -22,7 +22,19 @@ metric_state_test() ->
     ?assertMatch(#{state := ok, value := 4}, eagent_monitor:metric_state(M, {ok, #{last => 4, min => 3, max => 5, mean => 4, count => 3}})),
     ?assertMatch(#{state := abnormal, value := 7.5}, eagent_monitor:metric_state(M, {ok, #{last => 7.5}})),
     ?assertMatch(#{state := abnormal}, eagent_monitor:metric_state(M, {ok, #{last => -1}})),
-    ?assertMatch(#{state := no_data}, eagent_monitor:metric_state(M, {error, no_data})).
+    ?assertMatch(#{state := no_data}, eagent_monitor:metric_state(M, {error, no_data})),
+    %% a burst over before the check: the last value is normal again, the window was not
+    Burst = {ok, #{last => 0, min => 0, max => 25, mean => 3, count => 10}},
+    ?assertMatch(#{state := ok, value := 0}, eagent_monitor:metric_state(M, Burst, last)),
+    ?assertMatch(#{state := abnormal, value := 25, judge := window}, eagent_monitor:metric_state(M, Burst, window)),
+    ?assertMatch(#{state := abnormal, value := -1},
+                 eagent_monitor:metric_state(M, {ok, #{last => 4, min => -1, max => 4, mean => 2, count => 3}}, window)),
+    ?assertMatch(#{state := ok, value := 4},
+                 eagent_monitor:metric_state(M, {ok, #{last => 4, min => 3, max => 5, mean => 4, count => 3}}, window)),
+    ?assertMatch(#{state := no_data}, eagent_monitor:metric_state(M, {error, no_data}, window)),
+    %% the default is last; a profile may ask for window
+    #{judge := last} = eagent_monitor:settings(#{}),
+    #{judge := window} = eagent_monitor:settings(#{<<"monitor">> => #{<<"judge">> => <<"window">>}}).
 
 transitions_test() ->
     Open = [#{id => <<"a1">>, instance => <<"x">>, key => <<"metric:p">>}],
@@ -50,7 +62,8 @@ monitor_test_() ->
                 {timeout, 30, fun abnormal_opens_alert_with_analysis/0},
                 {timeout, 30, fun normal_again_resolves/0},
                 fun invalid_monitor_settings/0,
-                {timeout, 30, fun open_index_and_saves/0}] end}.
+                {timeout, 30, fun open_index_and_saves/0},
+                fun findings_and_verdicts/0] end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()),
@@ -135,6 +148,9 @@ normal_again_resolves() ->
 invalid_monitor_settings() ->
     Bad = fun(M) -> {error, {invalid, F, _}} = device_profiles:validate(maps:put(<<"monitor">>, M, ?PUMP)), F end,
     ?assertEqual(<<"monitor.every_minutes">>, Bad(#{<<"every_minutes">> => 0})),
+    ?assertEqual(<<"monitor.judge">>, Bad(#{<<"judge">> => <<"max">>})),
+    {ok, #{<<"monitor">> := #{<<"judge">> := <<"window">>}}} =
+        device_profiles:validate(maps:put(<<"monitor">>, #{<<"judge">> => <<"window">>}, ?PUMP)),
     ?assertEqual(<<"monitor.checks">>, Bad(#{<<"checks">> => [<<>>]})),
     ?assertEqual(<<"monitor.analyze">>, Bad(#{<<"analyze">> => <<"yes">>})),
     ?assertEqual(<<"monitor">>, Bad(<<"on">>)).
@@ -211,6 +227,30 @@ open_index_and_saves() ->
     ?assertEqual([<<"k2">>], Mine()),
     ok = eagent_monitor:clear(I, <<"k2">>),
     ?assertEqual([], Mine()).
+
+%% A finding raised again is one more occurrence of the open alert; a
+%% person's verdict keeps it (true_positive) or resolves it, and says so in an
+%% event.
+findings_and_verdicts() ->
+    I = <<"pump-f">>,
+    F = #{kind => finding, title => <<"Pressure tampering">>, severity_id => 3, confidence => 80,
+          evidence => [<<"e1">>], data => #{<<"source">> => <<"inspection">>}},
+    {ok, #{id := Id, occurrences := 1, data := #{<<"source">> := <<"inspection">>}}} =
+        eagent_monitor:raise(I, <<"f:tamper">>, F),
+    {ok, #{id := Id, occurrences := 2, severity_id := 4, evidence := [<<"e2">>, <<"e1">>]}} =
+        eagent_monitor:raise(I, <<"f:tamper">>, F#{severity_id => 4, evidence => [<<"e2">>]}),
+    %% other kinds stay one alert, unchanged
+    {ok, #{id := C1}} = eagent_monitor:raise(I, <<"c">>, #{kind => check}),
+    {ok, #{id := C1} = C} = eagent_monitor:raise(I, <<"c">>, #{kind => check}),
+    ?assertNot(maps:is_key(occurrences, C)),
+    %% true_positive: still open, with who and why
+    {ok, #{status := <<"open">>, verdict := <<"true_positive">>, verdict_by := <<"anna">>}} =
+        eagent_monitor:verdict(Id, true_positive, <<"anna">>, <<"seen on site">>),
+    %% false_positive: resolved
+    {ok, #{status := <<"resolved">>, verdict := <<"false_positive">>}} =
+        eagent_monitor:verdict(Id, false_positive, <<"anna">>, null),
+    ?assertEqual({error, not_found}, eagent_monitor:verdict(<<"alert_none">>, benign, null, null)),
+    ok = eagent_monitor:clear(I, <<"c">>).
 
 %% -- helpers -------------------------------------------------------------------
 

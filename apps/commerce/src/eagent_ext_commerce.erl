@@ -23,6 +23,7 @@ extension() ->
            {"/api/eagents/commerce/:what",            commerce_admin_handler, csv}],
       %% buyers pay what instances sell (commerce_handler checks the payment)
       public_prefixes => [<<"/commerce/">>],
+      v1_paths => [{<<"commerce">>, <<"/api/eagents/commerce">>}],
       %% a client reads its own instances' commerce (commerce_admin_handler keeps to its prefix)
       client_paths => [{[<<"api">>, <<"eagents">>, <<"commerce">>], [<<"GET">>]}],
       children => [#{id => eagent_commerce, start => {eagent_commerce, start_link, []},

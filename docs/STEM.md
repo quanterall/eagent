@@ -1,22 +1,22 @@
-# eagent and the STEM Agent paper
+# eAgent and the STEM Agent paper
 
-eagent's design started from the concepts of **STEM Agent: A Self-Adapting, Tool-Enabled, Extensible Architecture
+eAgent's design started from the concepts of **STEM Agent: A Self-Adapting, Tool-Enabled, Extensible Architecture
 for Multi-Protocol AI Agent Systems**, by Alfred Shen and Aaron Shen, [arXiv:2603.22359](https://arxiv.org/abs/2603.22359)
-(March 2026). Two of its ideas are at eagent's core: **an eight-phase cognitive pipeline** for every request, and
+(March 2026). Two of its ideas are at eAgent's core: **an eight-phase cognitive pipeline** for every request, and
 **skills that mature like differentiating stem cells**, from a first pattern to a trusted routine, and are removed
-(apoptosis) when they fail. eagent's `stem` app is named after it.
+(apoptosis) when they fail. eAgent's `stem` app is named after it.
 
-eagent then took its own path, driven by owner agents for real devices and components, so it implements some of
+eAgent then took its own path, driven by owner agents for real devices and components, so it implements some of
 the paper's concepts closely, changes others, and leaves some out. This page says which, and is updated as the
 rest is added.
 
 ## The cognitive pipeline
 
 The paper: Perceive → Adapt → Skill Match → Reason → Plan → Execute → Learn → Respond, where a skill at least
-*committed* short-circuits Reason and Plan. eagent runs the same eight phases, in the same order, with the same
+*committed* short-circuits Reason and Plan. eAgent runs the same eight phases, in the same order, with the same
 short-circuit (`eagent_pipeline`):
 
-| phase | the paper | eagent |
+| phase | the paper | eAgent |
 |---|---|---|
 | **perceive** | intent (10 categories), complexity (3 levels), entities | the intent (one of ten: status, diagnosis, action, how-to, explanation, analysis, creative, code, proof, chat) and the complexity (simple, medium, complex), by rules on the words (`eagent_strategy`, no model); and the request in the instance's terms: normalised text, its numbers, the instance's metrics it mentions |
 | **adapt** | loads the caller's profile; adjusts ten behaviour parameters | the caller's profile (`eagent_callers`) and the ten parameters derived from it and from the request, the reasoning strategy, the mode (fast path allowed, deep, monitoring), the similarity threshold, whether fast writes are allowed |
@@ -29,7 +29,7 @@ short-circuit (`eagent_pipeline`):
 
 ## Skills: the maturation lifecycle
 
-| | the paper | eagent (`fast_path`) |
+| | the paper | eAgent (`fast_path`) |
 |---|---|---|
 | **what a skill is** | a trigger (intents, domains, entity types), an action sequence, maturity data | a procedure: a request's normalised text and embedding, the tool calls that answered it, with **slots** (a number that may differ next time), and its maturity |
 | **progenitor** (crystallization) | when at least 3 episodes share an action key and topic words appear in at least 50% of them | from **one** model answer whose tool calls qualify: faster to learn, and still never run without the model until trusted |
@@ -39,12 +39,12 @@ short-circuit (`eagent_pipeline`):
 | **matching** | by intent and keywords (embedding-based matching is future work in the paper) | by meaning (embeddings, a similarity threshold, default 0.92) or by shared words without embeddings, with the same numbers and the same metrics as its example |
 
 The main difference is **what counts as success.** In the paper an activation succeeds when its execution does. In
-eagent a procedure is trusted only when the world confirms its answer: the device's readings after the action, or a
+eAgent a procedure is trusted only when the world confirms its answer: the device's readings after the action, or a
 person. A procedure that would mislead an operator must never become routine.
 
 ## Memory
 
-| the paper | eagent |
+| the paper | eAgent |
 |---|---|
 | **episodic:** interaction episodes with embeddings (PostgreSQL + pgvector) | every run traced, with its phases (the `learn` app, Mnesia), and conversations per requester |
 | **semantic:** knowledge triples in concept graphs | each instance's documentation in its own domain of the vector store (`vecstore`: meaning and words together), rules learned from corrections (`learn`), and **knowledge triples** (`eagent_triples`): facts as (subject, predicate, object), extracted by the model from each passage of a document and from a person's correct answers, or added by hand, each with its source. A document search returns the triples about what the question names beside its passages. An instance keeps them with `"knowledge_graph": true` (one model call per passage, in the background, one at a time); `/api/v1/knowledge/:domain/triples` lists, adds, removes and re-extracts them. |
@@ -53,9 +53,9 @@ person. A procedure that would mislead an operator must never become routine.
 
 ## Tools, protocols and agents
 
-| | the paper | eagent |
+| | the paper | eAgent |
 |---|---|---|
-| **tools** | MCP-native | built-in tools (metrics, device API, documents, calculation, sandbox, Lean proofs, asking another owner) and MCP servers; eagent's coding tools are an MCP server (`code_mcp`) |
+| **tools** | MCP-native | built-in tools (metrics, device API, documents, calculation, sandbox, Lean proofs, asking another owner) and MCP servers; eAgent's coding tools are an MCP server (`code_mcp`) |
 | **protocols** | A2A, AG-UI, A2UI, UCP and AP2 behind one gateway | an HTTP API (OpenAPI), WebSocket, MCP and MQTT, and **A2A 1.0** (its JSON-RPC binding): each instance is an agent with its Agent Card; SendMessage, GetTask, ListTasks and CancelTask; no streaming or push notifications yet. Not yet: AG-UI, A2UI, UCP and AP2. Commerce appears only as a demo (x402). |
 | **agents together** | future work: a STEM Platform composing many agents | owners ask the owners they depend on or consult, across the nodes of a cluster; FVLLMP's development teams act on an owner's approved proposals |
 | **caller profiler** | 20+ dimensions learned by an exponential moving average, confidence-gated | the same: 21 dimensions (style 5, principles 4, philosophy 8, habits 4) from each request's words, learned by an exponential moving average (α = 0.1), confidence n/(n+10). The ten behaviour parameters start at the paper's defaults and move towards the learned values with the confidence; from 0.2 they act: the temperature (creativity), the tool rounds (max plan steps), the passages a search returns (memory breadth), a pause to check the course every few tool rounds (self-reflection), the strategy (reasoning depth: Reflexion for a deep thinker's medium request, chain-of-thought instead of Reflexion for a shallow one), and the prompt (length, structure, language, alternatives, stating uncertainty, suggestions, checking with tools). Public visitors, other owners and monitoring are never profiled; a profile can be read and forgotten (`/api/v1/callers`). |
@@ -63,7 +63,7 @@ person. A procedure that would mislead an operator must never become routine.
 
 ## In short
 
-eagent keeps the paper's **pipeline** and its **skill lifecycle**, and goes beyond it where an owner agent needs
+eAgent keeps the paper's **pipeline** and its **skill lifecycle**, and goes beyond it where an owner agent needs
 to: skills matched by meaning, trust earned from real outcomes, an owner's approval before a procedure acts, and
 replay that hands abnormal cases back to the model. It now also selects a reasoning strategy per request and profiles its callers, with the ten behaviour parameters,
 as the paper does, keeps knowledge triples, and speaks A2A 1.0. Of the paper's five interaction protocols it leaves

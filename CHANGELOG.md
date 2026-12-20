@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0 (2026-12-20)
+
+**What a product built on eAgent's core asked for, after running on 0.6.0.** The Antodon team moved its security
+service onto `eagent_core` with one extension of its own; this release closes the gaps they found, as generic hooks,
+and takes their two contributions to the monitor. The documents now name the project eAgent throughout, and
+`docs/design/` holds the proposal for one agent model, a verification contract and a memory abstraction, with the
+FWEM concept explained (`docs/design/fwem.md`).
+
+- **A metric's range judged over its window** (`monitor.judge`, asked for by the Antodon team): `last` (the
+  default, as before) compares the window's last value with the range; `window` compares its highest and lowest, so
+  a burst that is over before the next check (twenty failed logins in a minute, a pressure spike) still opens the
+  alert, reported with the value that left the range. `eagent_monitor:metric_state/3`; `device_profiles` accepts
+  `monitor.judge` (`last` or `window`).
+- **Findings and verdicts in the monitor** (asked for by the Antodon team): an alert of kind `finding`, raised
+  through `eagent_monitor:raise/3` by another part of a product (a detection, an inspection), keeps a title, a
+  description, a severity, a confidence, evidence and the domain's own fields (`data`); the same finding again adds
+  an occurrence (count, last seen, the newest evidence, the higher severity) instead of a second alert. A person
+  judges it with `eagent_monitor:verdict/4`: `true_positive` keeps it open, `false_positive` or `benign` resolves
+  it; an `alert.verdict` event says who and why.
+- **The extension points fit a product better.** Found by the Antodon team building on 0.6.0:
+  - **an extension's approval kind expires** as a write does (it waited forever);
+  - **an `{error, Text}` from `approved/1` is stored as the text,** not as a printed term;
+  - **`approved/2` and `rejected/2`,** when the module exports them, get the whole approval: instance, who decided,
+    when;
+  - **`sign_in`:** an extension may give the sign-in page for a browser without a session;
+  - **read-only extension tools:** a fourth element `#{read_only => true}` lets the fast path learn from them;
+  - **`v1_paths`:** an extension may add paths under `/api/v1/`. The domains' own paths (the sandbox's, NCM's, the
+    Averato network's, commerce's) moved out of the core's list into their extensions.
+- **Attaching owners that share a dependency is no longer quadratic** (Antodon's finding of 19 December): each
+  target's dependents are a set, so one attach is O(log n) however many share the target. 20,000 owners under one
+  site now index in milliseconds.
+
 ## 0.6.0 (2026-12-19)
 
 **eAgent's core is domain-agnostic.** Commerce, the AVER and AVERa market and the Averato network are extensions in
@@ -58,9 +90,9 @@ release has everything, as 0.5.0 did.
 
 The first published release since 0.3.1: it contains 0.4.0 below, which was not published on its own.
 
-- **Bridge-out: the step reaches the phone.** eagent answered `market.bring-back` with the `market.step` in its reply,
+- **Bridge-out: the step reaches the phone.** eAgent answered `market.bring-back` with the `market.step` in its reply,
   which the companion drops (it sends a reply's frames only when they are `market.signed`), and its `args.amount` held
-  eagent's whole record. The step is now queued in `market` as every step is, with the amount. A step eagent asks for
+  eAgent's whole record. The step is now queued in `market` as every step is, with the amount. A step eAgent asks for
   on its own (`pay`, `settle`) is now logged too.
 
 - **The companion (`tools/peer`) recovers from a half-dead meeting point:** every write to it has a deadline, and a
@@ -71,13 +103,13 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
 - **The published tree carries no address of the Averato test city:** a test used its contract addresses; it now
   uses made-up ones, and takes the real ones from `EAGENT_PINS` only to write a vector for the Averato team.
 - **Market: AVERa deals and the bridge-out, as the Averato platform deployed them** (its notes of 17 December 2026):
-  - **The ring in every step:** an AVERa deal's ring now goes with every step eagent asks the key process to sign
+  - **The ring in every step:** an AVERa deal's ring now goes with every step eAgent asks the key process to sign
     (`approve`, `dispute`, `settle` and `cancel` as well as `open` and `pay`). Before, those four would have been
     checked against the AVER escrow.
   - **`bridge_out(holder, amount, ref)`:** three arguments. The `ref` is the Ledger's operation id (it labels the AVER
     minted and moves nothing), so only its shape is checked, a lowercase UUID; anything else is `bad_ref`.
   - **Tested on the Averato team's own vectors** (test fixtures, not published): every step they signed gives
-    eagent the same `sign_bytes` and their signature verifies with the agent's key; every one they refuse, eagent
+    eAgent the same `sign_bytes` and their signature verifies with the agent's key; every one they refuse, eAgent
     refuses (another holder, more than asked, not the pinned EnergyMint, another account, a `ref` that isn't an
     operation id, `bridge_in`; and four misrouted AVERa/AVER market steps).
 - **AVERa: the signed text is JCS again, as the Averato platform's contract builds it** (its answer of 17 December
@@ -102,7 +134,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   - **Vectors:** `EAGENT_MARKET_VECTORS` (format 2: v0.3, and a v0.4 AVERa offer) and `EAGENT_BRIDGE_OUT_VECTOR`,
     made with a transaction encoder checked byte for byte against five of the Ledger's own transactions.
 - **No dependency on the Averato team's library `averato_pq`:** its sources (`native/averato_pq`, `native/build.sh`)
-  and its Erlang wrapper are no longer in this repository, and the image no longer builds it. eagent builds, tests and
+  and its Erlang wrapper are no longer in this repository, and the image no longer builds it. eAgent builds, tests and
   runs with nothing that is not here. Without it, as in the published tree since 0.3.0: no ML-DSA backend
   (`pq_backend` stays `eagent_pq_none`, which refuses), the agent network refuses a caller's membership bundle with a
   reason instead of crashing, and its tests skip. A test runs only where the module is installed, not where files of
@@ -148,7 +180,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   "amount"?, "restock"?, "transaction"?}`, and a Refund button on the Commerce page's sales. The money goes back the way
   it came: a card-style charge through its PSP (`commerce_ledger:refund_charge/2`, or a backend module's `refund/3`); a
   stablecoin sale by a transfer from `pay_to` to the payer, signed by the seller's own `refund_signer` (its key outside
-  eagent) and settled as a payment (`commerce_x402:transfer/3`, test networks only); or paid back outside eagent and
+  eAgent) and settled as a payment (`commerce_x402:transfer/3`, test networks only); or paid back outside eAgent and
   recorded with its transaction. Never more than was paid in all, nor more units back in stock than sold; a transfer
   whose answer is lost counts as refunded (`outcome_unknown`). Sales figures and charts are net of refunds.
 - **Charts** on the Commerce page: sold and bought per day over 30 days, per currency (`daily` in each instance's summary).
@@ -165,7 +197,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   A purchase's failure is kept in words (the seller's reason), not as an Erlang term.
 - **Real test-network settlement** (docs/commerce-testnet.md): `COMMERCE_FACILITATOR_URL` (e.g.
   https://x402.org/facilitator) settles x402 and MPP `evm` (as the same EIP-3009 transfer) in test USDC on Base Sepolia;
-  `COMMERCE_NETWORKS`, test networks only (others dropped). Tools, in Erlang, outside eagent: `tools/commerce/x402-live`
+  `COMMERCE_NETWORKS`, test networks only (others dropped). Tools, in Erlang, outside eAgent: `tools/commerce/x402-live`
   (a check with no money, a test key, a real transfer) and `tools/commerce/eagent-signer` (the buyer's test key, its
   limits, on 127.0.0.1 behind a token). Verified against the live facilitator.
 - **A payment whose answer is lost is not a failure:** a settle that times out or errs may have landed. The seller keeps
@@ -202,7 +234,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   (2026-04-17 checkout sessions, delegated payment) and UCP (2026-08-25 checkout, with AP2 mandates).
   - **for a seller,** as the swarm engine sells: `offer/1` and `steps/2` per protocol, x402's `verify/2` and `settle/2`,
     ACP's and UCP's REST handlers over a shop with `ese_sales`'s callbacks;
-  - **for a buyer:** each protocol's client, within its own limit, signing through a signer outside eagent;
+  - **for a buyer:** each protocol's client, within its own limit, signing through a signer outside eAgent;
   - **checked** against the specifications' own vectors (Keccak-256, EIP-3009 signers, MPP's HMAC bindings, AP2's encoded
     mandate chain and its ES256 signature);
   - **test networks only:** settlement on a simulated ledger (`commerce_ledger`) or an x402 facilitator.
@@ -238,11 +270,11 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   - **agent to agent** (A2A 1.0) between members: session keys, signed requests, receipts, a cycle and depth check;
   - **revocation feeds** with freshness by independent witnesses.
 
-  **It needs the hybrid-signature component `averato_pq`, which is not in this repository.** Without it, eagent runs
+  **It needs the hybrid-signature component `averato_pq`, which is not in this repository.** Without it, eAgent runs
   as before (`EAGENT_PQ` unset), the agent network is off, and its tests skip.
 - **The marketplace:** an agent buys and sells through its owner's phone.
   - **The checks:** offers checked, purchases within the grant's budget, the seller's countersignature.
-  - **The escrow:** followed on chain. eagent takes only the steps the rules decide; release, refund and dispute are
+  - **The escrow:** followed on chain. eAgent takes only the steps the rules decide; release, refund and dispute are
     the owner's.
   - **Each transaction is decoded and checked before its agent signs it** (`eagent_aechain`).
   - **Who does what, step by step:** [docs/market-flow.md](docs/market-flow.md). The same component is needed as for
@@ -255,7 +287,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   - **index publishing** (`tools/index/publish.sh`);
   - **agent tools:** `call_agent` (only agents the owner lists), `market_offers`, `market_buy`, `market_sell`,
     `market_deals`, `market_decide`.
-- **Tests end to end:** a purchase through eagent's messenger endpoint; with a test phone, a local meeting point and
+- **Tests end to end:** a purchase through eAgent's messenger endpoint; with a test phone, a local meeting point and
   the real companion. They run where the component is present.
 - **The Charter** that federation members accept (`charter/`, Apache-2.0): version 1, its release and how to verify
   it.
@@ -271,13 +303,13 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   - **On your own computer, with no public address:** pair with the code the messenger shows (On my computer); the
     companion `eagent-peer` (tools/peer, Go) carries the chat over a direct, encrypted WebRTC connection.
   - **On a server:** the messenger's HTTPS agent API, with keys per person, shown once and revocable.
-- **One-command install** on a Linux computer: `install.sh` builds eagent and the companion in Docker, starts them with
+- **One-command install** on a Linux computer: `install.sh` builds eAgent and the companion in Docker, starts them with
   a small local model, and pairs a first assistant with your phone.
 - **Learning in a cluster:** the learning status and learn cycles cover every node.
 - **Learned procedures:** retired when the answer they were learned from is marked wrong; routine answers give the
   current values.
 - **Metrics:** the snapshot is written in the background, so readings are never held up by it.
-- **Examples:** a learned procedure answering without the model; a neural network in Erlang written by eagent's
+- **Examples:** a learned procedure answering without the model; a neural network in Erlang written by eAgent's
   coding agent, card by card, which learns XOR.
 
 ## 0.1.0 (2026-11-28, the first public release)
@@ -289,7 +321,7 @@ The first published release since 0.3.1: it contains 0.4.0 below, which was not 
   runs, and Lean 4 proofs (`formal_check`, through lean-check).
 - **A cluster** over Erlang distribution: model calls and new instances go to the node with the most room; any node
   answers any request; owners ask each other across nodes.
-- **vecstore,** eagent's own vector store: meaning and words ranked together.
+- **vecstore,** eAgent's own vector store: meaning and words ranked together.
 - **From the STEM Agent paper:** the eight-phase pipeline, skills that mature, a reasoning strategy per request
   (ReAct, chain-of-thought, Reflexion, internal debate), the Caller Profiler with its ten behaviour parameters, and
   knowledge triples beside the documents ([docs/STEM.md](docs/STEM.md)).

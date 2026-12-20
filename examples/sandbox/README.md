@@ -1,6 +1,6 @@
 # Sandbox: an instance that tests things in isolation
 
-eagent has its own sandbox (`apps/sandbox`). Each program runs in a fresh, lightweight Linux container made with the
+eAgent has its own sandbox (`apps/sandbox`). Each program runs in a fresh, lightweight Linux container made with the
 kernel's own mechanisms, without Docker:
 
 - **its own namespaces:** user, processes, network, IPC and host name;
@@ -15,7 +15,7 @@ Languages: Python, Erlang (escript), Elixir, Lua, and a busybox shell.
 An instance whose profile lists the `run_code` tool can use it while it answers. Before it states a fact it can
 check, it writes a short program, runs it in the sandbox, and answers from the output.
 
-It runs on the [quickstart](../quickstart)'s containers (their `compose.yml` already gives eagent the seccomp profile
+It runs on the [quickstart](../quickstart)'s containers (their `compose.yml` already gives eAgent the seccomp profile
 the sandbox needs). Then:
 
 ```sh
@@ -23,7 +23,7 @@ cd examples/sandbox
 ./try.sh
 ```
 
-A run, with a coding model (Qwen3-Coder) behind the quickstart's eagent:
+A run, with a coding model (Qwen3-Coder) behind the quickstart's eAgent:
 
 ```
 == Run exactly this Python program (probe.py) with run_code and report its output ...
@@ -49,9 +49,9 @@ lists:sublist([1,2,3], 2, 5) returns [2,3]; lists:nth(4, [1,2,3]) raises functio
 ```
 
 What the probe shows:
-- the program could reach neither the internet nor the model server running next to eagent;
+- the program could reach neither the internet nor the model server running next to eAgent;
 - it ran as an unprivileged user in a filesystem of a few directories, with its own `/etc/passwd`;
-- it saw six harmless environment variables, none of eagent's;
+- it saw six harmless environment variables, none of eAgent's;
 - it had no `/proc`, so no other process to see.
 
 **What the sandbox checks, and what it doesn't:** the program's output is a fact. Everything the model adds around it

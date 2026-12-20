@@ -3,9 +3,9 @@
 [lean-check](https://github.com/quanterall/erlang-lean4) (Apache-2.0) checks Lean 4 proofs with Lean's kernel and
 Mathlib, as a service. This example adds it to the [quickstart](../quickstart):
 
-- **lean-check sits on an internal network** shared with eagent only: no way out, and no port on your machine.
+- **lean-check sits on an internal network** shared with eAgent only: no way out, and no port on your machine.
 - **It uses its own HTTP front,** with a token from a file.
-- **eagent's `formal_check` tool uses it two ways:**
+- **eAgent's `formal_check` tool uses it two ways:**
   - the model gives a theorem with its proof, and Lean checks it;
   - or the model gives only the statement, and lean-check searches for a proof itself (its tactics, `exact?`
     included), or for a counterexample when the statement is false.
@@ -67,8 +67,8 @@ The hand-written files above show these properties are provable in about 2 s.
 
 ## 3. An answer can't claim what Lean didn't prove
 
-eagent records each `formal_check` verdict of a request. If an answer claims a proof when every check was refused, or
-claims Lean verified it without a single check, eagent adds a note:
+eAgent records each `formal_check` verdict of a request. If an answer claims a proof when every check was refused, or
+claims Lean verified it without a single check, eAgent adds a note:
 
 ```
 (Note: Lean verified none of the statements in this answer: all 12 formal checks were refused. Treat every claim

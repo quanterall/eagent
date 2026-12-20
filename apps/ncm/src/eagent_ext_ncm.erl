@@ -8,6 +8,7 @@ extension() ->
     #{tools => [{translate_de_en, schema(), {?MODULE, tool}}],
       %% it only translates, and reaches no person
       public_tools => [<<"translate_de_en">>],
+      v1_paths => [{<<"ncm">>, <<"/api/ncm">>}],
       routes => [{"/api/ncm",                ncm_handler, []},
                  {"/api/ncm/:task",          ncm_handler, []},
                  {"/api/ncm/:task/:action",  ncm_handler, []}]}.

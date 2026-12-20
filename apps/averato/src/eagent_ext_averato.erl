@@ -28,6 +28,7 @@ extension() ->
            {"/api/averato/pairings",                        averato_handler, pairings}],
       %% the Messenger's API takes its own keys, which averato_handler checks
       public_prefixes => [<<"/averato-agent/">>],
+      v1_paths => [{<<"averato">>, <<"/api/averato">>}],
       %% events to the owners' phones, and a follow-up's answer into its conversation
       event_handlers => [{eagent_averato, event}],
       notify_channels => [{averato, {eagent_averato, followup_answer}}],

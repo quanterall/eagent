@@ -8,9 +8,9 @@ Please report security problems **privately**, through GitHub's private vulnerab
 Tell us what you found, how to reproduce it, and which version or commit. We'll answer within a week, and agree a
 date with you before anything is disclosed.
 
-## What eagent protects, by default
+## What eAgent protects, by default
 
-- **It listens on localhost.** The one-command setup publishes only `127.0.0.1:8080`. Exposing eagent beyond your
+- **It listens on localhost.** The one-command setup publishes only `127.0.0.1:8080`. Exposing eAgent beyond your
   machine is a choice you make, preferably behind a reverse proxy with TLS.
 - **Every API call needs a token,** compared in constant time. Without `AGENTS_API_TOKEN`, a random token is made
   at the first start and kept in the data directory (mode 600), never in the log. Browsers sign in at `/login` and

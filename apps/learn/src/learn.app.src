@@ -1,6 +1,6 @@
 {application, learn, [
     {description, "Recursive learning framework for AI agents — Erlang/OTP"},
-    {vsn, "0.6.0"},
+    {vsn, "0.7.0"},
     {registered, [learn_sup, learn_store, learn_engine]},
     {mod, {learn_app, []}},
     {applications, [

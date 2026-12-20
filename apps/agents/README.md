@@ -1,6 +1,6 @@
 # agents
 
-eagent's core: the instances (one per device, software component or
+eAgent's core: the instances (one per device, software component or
 person), the 8-phase pipeline, learned procedures, monitoring, owners and
 the tools their agents call. Build, run and deploy from the top-level
 `README.md`; the HTTP API is `apps/web` (`/api/v1`, described in
@@ -27,4 +27,4 @@ the tools their agents call. Build, run and deploy from the top-level
 | `agent`, `agent_sup`, `agent_supervisor`, `agent_registry` | the application and its supervisors |
 
 Originally based on [arthurcolle/agents.erl](https://github.com/arthurcolle/agents.erl);
-what eagent does not use has been removed.
+what eAgent does not use has been removed.

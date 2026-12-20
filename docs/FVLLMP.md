@@ -1,6 +1,6 @@
-# eagent and FVLLMP
+# eAgent and FVLLMP
 
-eagent was developed on the infrastructure of the **FVLLMP federation**, and it's part of the FVLLMP stack. It runs
+eAgent was developed on the infrastructure of the **FVLLMP federation**, and it's part of the FVLLMP stack. It runs
 on its own (see the README), but its full potential needs an FVLLMP node underneath it.
 
 ## What FVLLMP is
@@ -18,32 +18,32 @@ Its nodes form a **federation:**
 - **A charter every owner signs,** based on the Universal Declaration of Human Rights. Work that violates it is
   refused, locally as well as federated.
 
-Today the federation is a pilot of two owners' nodes. eagent runs on both of them as one cluster.
+Today the federation is a pilot of two owners' nodes. eAgent runs on both of them as one cluster.
 
 ## The layers
 
 FVLLMP is the physical layer, L0, and the software layers above it, as on [FVLLMP's website](https://fvllmp.quanterall.com). Each runs as its own Linux user and can be operated and audited on its own. The application being developed, L4, runs on top of them: the first was [TechUPGRADE](https://digitaltwin.quanterall.com).
 
-| layer | what it is | what eagent gets from it |
+| layer | what it is | what eAgent gets from it |
 |---|---|---|
-| **L0** | the machines: hosts, drivers, Docker, network, firewall | the hardware the models need, and the network eagent's nodes join over as one cluster |
+| **L0** | the machines: hosts, drivers, Docker, network, firewall | the hardware the models need, and the network eAgent's nodes join over as one cluster |
 | **L1** | **FVLLMP itself:** the models, the router (pearl), memory, embeddings, the federation | models through one router with per-client tokens; embeddings for its documents; a second node's capacity; Lean proofs on another node |
 | **L2** | **development teams and an independent audit:** agents that plan, code and review, and a quality gate that grades their work | someone to build what an owner agent proposes, once its owner approves |
-| **L3** | **component owner agents:** one agent per software component, device or plant component, which knows it, watches it and proposes what it needs | **this is eagent** |
-| **L4** | **the application being developed:** the system the layers below develop and run | the components and devices eagent's instances own: in TechUPGRADE, the reactor, the wind turbine and the platform's software |
+| **L3** | **component owner agents:** one agent per software component, device or plant component, which knows it, watches it and proposes what it needs | **this is eAgent** |
+| **L4** | **the application being developed:** the system the layers below develop and run | the components and devices eAgent's instances own: in TechUPGRADE, the reactor, the wind turbine and the platform's software |
 
-eagent belongs to **L3:** each instance is the owner agent of one component or device. It also serves L2, as the
+eAgent belongs to **L3:** each instance is the owner agent of one component or device. It also serves L2, as the
 coding agent of its development teams. See [HISTORY.md](HISTORY.md).
 
 ## What you need for what
 
 | you want | you need |
 |---|---|
-| to try eagent, or a private chat with your documents | **eagent alone**, with a local model (the README's one command) |
-| owner agents for your components and devices, on capable local models, with documents, monitoring and learning | **an FVLLMP node: L0 and L1**, then eagent on it |
-| to automate the development process: proposals that become implemented, tested and audited changes | **L0, L1 and L2**, then eagent |
+| to try eAgent, or a private chat with your documents | **eAgent alone**, with a local model (the README's one command) |
+| owner agents for your components and devices, on capable local models, with documents, monitoring and learning | **an FVLLMP node: L0 and L1**, then eAgent on it |
+| to automate the development process: proposals that become implemented, tested and audited changes | **L0, L1 and L2**, then eAgent |
 
-**Without FVLLMP,** eagent still works: one machine, one model server, no federation. You lose:
+**Without FVLLMP,** eAgent still works: one machine, one model server, no federation. You lose:
 - the router in front of several models, with per-client tokens and limits;
 - the shared memory and embeddings services;
 - capacity borrowed from other nodes;
@@ -56,4 +56,4 @@ download from their public sources at pinned revisions, and nothing is controlle
 federation is a separate step that both owners approve: certificates exchanged, and the charter signed by the new
 node's owner.
 
-FVLLMP isn't published yet. Until it is, eagent runs on its own as described in the README.
+FVLLMP isn't published yet. Until it is, eAgent runs on its own as described in the README.

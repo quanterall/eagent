@@ -27,7 +27,8 @@ approvals_test_() ->
                 fun rejected_write_never_runs/0,
                 fun without_owner_writes_run/0,
                 fun procedure_waits_for_owner/0,
-                fun invalid_settings/0] end}.
+                fun invalid_settings/0,
+                fun a_domains_kind/0] end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()),
@@ -145,3 +146,21 @@ start(M) ->
 init(Req0, State) ->
     ets:insert(?SEEN, {cowboy_req:method(Req0), cowboy_req:path(Req0)}),
     {ok, cowboy_req:reply(200, #{<<"content-type">> => <<"application/json">>}, <<"{\"ok\":true}">>, Req0), State}.
+
+%% A domain's approval kind (eagent_ext): it expires as a write does; its module gets the
+%% whole approval when it exports approved/2; its {error, Text} is kept as the text.
+a_domains_kind() ->
+    ok = eagent_ext:register(eagent_ext_test_ext),
+    try a_domains_kind1() after persistent_term:erase({eagent_ext, registry}) end.
+
+a_domains_kind1() ->
+    {ok, #{id := Id, expires_at := Exp}} =
+        eagent_approvals:request(#{instance => <<"pump-a">>, kind => action, action => #{<<"block">> => <<"10.0.0.9">>}}),
+    ?assert(is_integer(Exp)),
+    {ok, #{status := <<"executed">>, result := #{by := <<"Ivan">>, action := #{<<"block">> := <<"10.0.0.9">>}}}} =
+        eagent_approvals:decide(Id, approve, <<"Ivan">>, null),
+    {ok, #{id := Id2}} = eagent_approvals:request(#{instance => <<"pump-a">>, kind => action,
+                                                     action => #{<<"block">> => <<"127.0.0.1">>}}),
+    {ok, #{status := <<"failed">>, result := <<"lockout: 127.0.0.1 is loopback">>}} =
+        eagent_approvals:decide(Id2, approve, <<"Ivan">>, null).
+

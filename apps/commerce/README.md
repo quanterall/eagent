@@ -1,7 +1,7 @@
 # commerce: agents buying and selling
 
-Five agent-commerce protocols in Erlang, for eagent's instances and for the swarm engine (eSE), which uses eagent as a
-library. **Test networks only** until the owner decides otherwise, and **eagent holds no key**: a buyer's signatures
+Five agent-commerce protocols in Erlang, for eAgent's instances and for the swarm engine (eSE), which uses eAgent as a
+library. **Test networks only** until the owner decides otherwise, and **eAgent holds no key**: a buyer's signatures
 and payment credentials come from a signer outside it.
 
 | Protocol | Who | What | Module |
@@ -25,7 +25,7 @@ Each protocol module gives a sales desk what it needs, as `ese_sales:buy/2` take
   - `check` verifies before stock is held;
   - `pay` settles while it is held. Its receipt is the protocol's own (x402's `SettlementResponse`, MPP's `Payment-Receipt`, …).
 - **x402's `verify/2` and `settle/2`** return the facilitator's answers as decoded maps. They fit eSE's `ese.x402.facilitator` module slot unchanged.
-- **ACP and UCP's `handle(Request, Opts)`** serve their whole REST APIs from request maps (`#{method, path, headers, body}`, header names in lowercase). They complete through a shop: any module with `quote/2`, `reserve/1`, `confirm/2`, `release/1`. `ese_sales` is one as it is; `commerce_shop_simple` is one for eagent and the tests.
+- **ACP and UCP's `handle(Request, Opts)`** serve their whole REST APIs from request maps (`#{method, path, headers, body}`, header names in lowercase). They complete through a shop: any module with `quote/2`, `reserve/1`, `confirm/2`, `release/1`. `ese_sales` is one as it is; `commerce_shop_simple` is one for eAgent and the tests.
   - **A shop that exports `buy/2`** runs the whole purchase itself (`commerce_shop:buy/3` delegates to it). `ese_sales:buy/2` claims the order atomically, so one order is never paid twice.
   - **A shop without `buy/2`** must refuse a second `reserve` of an order it still holds, as `commerce_shop_simple` does.
   - **A checkout of several lines** (`commerce_shop:buy_lines/3`): every line held, or none and nothing paid; one
@@ -49,7 +49,7 @@ Each client keeps to its own limit before anything is signed (`max_amount`), and
   - With UCP and AP2, the business's `merchant_authorization` is first checked against the key it publishes.
 - **`commerce_ap2:open/3` and `close/4`:** the mandates.
 
-## The signer: keys outside eagent
+## The signer: keys outside eAgent
 
 `commerce_signer` is a behaviour: `sign_jws/3`, `sign_typed_data/3`, `payment_token/2`. `commerce_signer_http` reaches one over HTTP:
 
@@ -108,7 +108,7 @@ The `backend` setting:
 - **x402:** `exact` and `upto` on EVM. Not batch settlement, auth-capture, or Solana. `upto` needs the buyer's
   one-time Permit2 approval of the token on a real chain (not done here: the buyer's wallet does it).
 - **MPP:** `charge` with `evm` (authorization) and `stripe`; `session` with `evm` on the local ledger only (a real
-  chain needs an escrow contract and a key paying its gas; eagent holds none), opened by `authorization`, without
+  chain needs an escrow contract and a key paying its gas; eAgent holds none), opened by `authorization`, without
   topUp or a forced close. Subscriptions are defined only for tempo, solana and stripe: not here, nor the other
   methods.
 - **AP2:**

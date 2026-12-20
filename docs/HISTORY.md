@@ -1,6 +1,6 @@
-# How eagent came to be
+# How eAgent came to be
 
-eagent wasn't designed as a general agent framework. It grew in three steps, each one driven by what the step before
+eAgent wasn't designed as a general agent framework. It grew in three steps, each one driven by what the step before
 it needed. It was developed on the infrastructure of the **FVLLMP federation,** a local AI stack where every model
 runs on its owners' own hardware, and it is the stack's layer 3 (L3), its owner agents
 ([FVLLMP.md](FVLLMP.md)).
@@ -23,7 +23,7 @@ Such an agent:
 
 Its design started from the concepts of the **STEM Agent** paper by Alfred Shen and Aaron Shen
 ([arXiv:2603.22359](https://arxiv.org/abs/2603.22359)): an eight-phase cognitive pipeline for every request, and
-skills that mature like differentiating stem cells. How eagent follows it today, and where it differs:
+skills that mature like differentiating stem cells. How eAgent follows it today, and where it differs:
 [STEM.md](STEM.md).
 
 From the start, the agent **learns from outcomes:** when an answer proves right (the metrics after it, or a person's
@@ -35,7 +35,7 @@ from **[agents.erl](https://github.com/arthurcolle/agents.erl) by Arthur M. Coll
 knowledge retrieval in Erlang to build on. Its knowledge base stood on **[ErlVectorDB](https://github.com/Modzer0/Erlvectordb)**
 by the ErlVectorDB Contributors. We reworked it for speed and keyword search, and in the end replaced it with a store
 of our own, vecstore, which still reads what ErlVectorDB wrote. On 2026-10-20 the two projects
-were merged into one Erlang/OTP project, eagent.
+were merged into one Erlang/OTP project, eAgent.
 
 ## 2. An owner agent for a software component
 
@@ -48,7 +48,7 @@ kinds (`device`, `software`, `component`, `person`). A component's owner agent d
 - **after its owner approves,** the work goes to a **development team,** which implements it. The agent itself
   doesn't write the code.
 
-This is how eagent is used for real in **TechUPGRADE** ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)),
+This is how eAgent is used for real in **TechUPGRADE** ([digitaltwin.quanterall.com](https://digitaltwin.quanterall.com)),
 an engineering project:
 - **device owners** for the hardware of a 5 kW reactor and its reactor room (reactors, condenser, evaporator, vacuum
   pump, evacuation valves), for a wind turbine's parts, an autoclave and a solar refrigerator;
@@ -60,7 +60,7 @@ As soon as there were several owners, they needed to work together:
 - **teams got their own client tokens,** each limited to its own instances;
 - **owners decide on the dashboard,** where approvals wait for them.
 
-## 3. eagent replaces Hermes and Claude Code
+## 3. eAgent replaces Hermes and Claude Code
 
 The development teams on FVLLMP were run by two agents:
 - **Hermes** for project management;
@@ -72,11 +72,11 @@ for a strong cloud model, and gives the model a lot of freedom. On a local model
 - broad changes were judged badly;
 - large files were never seen whole.
 
-The owner's decision on 2026-11-26: **eagent itself becomes the teams' agent.** It's a small Erlang node already
+The owner's decision on 2026-11-26: **eAgent itself becomes the teams' agent.** It's a small Erlang node already
 running on the stack, and it gives the model **structure instead of freedom:** the program does what a smaller model
 is bad at (finding the right lines, keeping the context small, checking, committing), and the model only edits.
 
-For that, eagent needed abilities an owner agent never had:
+For that, eAgent needed abilities an owner agent never had:
 
 - **A sandbox the agent uses itself.** The isolated code runner, built for the dashboard on
   **[alcove](https://github.com/msantos/alcove) by Michael Santos**, became the agent's `run_code` tool. The agent can try code before it answers:
@@ -93,22 +93,22 @@ For that, eagent needed abilities an owner agent never had:
   - an answer that claims a proof Lean didn't confirm gets a note saying so.
 - **Distribution across machines.** Over Erlang distribution, model calls go to the freer node, and instances to
   the node with the most room.
-- **A command-line prompt,** with a load view per node, for working with eagent from a terminal.
+- **A command-line prompt,** with a load view per node, for working with eAgent from a terminal.
 
 **The measure was a benchmark:** the same Erlang tasks given to all three agents, three runs each, with the same
-local model. In round 3, eagent passed 18 of 24 runs, Claude Code 15, and Hermes 18 (their round 2 runs, on the
+local model. In round 3, eAgent passed 18 of 24 runs, Claude Code 15, and Hermes 18 (their round 2 runs, on the
 same cards). The whole comparison: [BENCHMARK.md](BENCHMARK.md).
 
 ## Finally: a small chat, as a courtesy
 
 Last, we added a small ChatGPT-like interface, **as a courtesy to the people who will download the repository and
 try it.** One `docker compose up` gives them a private assistant: a chat page, their own documents to ask about, and
-a local model. Nothing leaves their computer. It's the quickest way to see eagent answer, learn from documents and
+a local model. Nothing leaves their computer. It's the quickest way to see eAgent answer, learn from documents and
 check its work, without setting up owner agents first.
 
-**We don't need it ourselves.** We use eagent for our own development, through the owner agents, the coding agent
-and the admin dashboard. The chat is an addition for newcomers: it uses only eagent's read-only tools, learns
-nothing from what it's asked, and changes nothing else in eagent.
+**We don't need it ourselves.** We use eAgent for our own development, through the owner agents, the coding agent
+and the admin dashboard. The chat is an addition for newcomers: it uses only eAgent's read-only tools, learns
+nothing from what it's asked, and changes nothing else in eAgent.
 
-eagent owes its start to the people whose work it builds on; they're named in the README's credits and in
+eAgent owes its start to the people whose work it builds on; they're named in the README's credits and in
 [NOTICE](../NOTICE).

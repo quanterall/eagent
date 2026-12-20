@@ -1,19 +1,19 @@
-# eagent for component owners and device owners
+# eAgent for component owners and device owners
 
 A guide for teams that want long-lived owner agents for their software components (for example a simulation
-manager) or devices (vending machines, thermochemical reactors): what eagent is, how it is built, and the HTTP API
+manager) or devices (vending machines, thermochemical reactors): what eAgent is, how it is built, and the HTTP API
 an external agent or service uses. The examples use a team called **Acme**, whose instances' ids start with
 `acme-`.
 
 | What | Where |
 |---|---|
-| API for your containers (on a Docker network shared only with eagent) | `http://eagent:8080`, with your client token |
-| API for processes on eagent's machine | `http://127.0.0.1:8080`, with your client token |
+| API for your containers (on a Docker network shared only with eAgent) | `http://eagent:8080`, with your client token |
+| API for processes on eAgent's machine | `http://127.0.0.1:8080`, with your client token |
 | Dashboard and pages | `http://<eagent>/eagents`, after signing in at `/login` |
 
 ---
 
-## 1. What an eagent instance is
+## 1. What an eAgent instance is
 
 An **instance** is one long-lived owner agent for one target: a software
 component, a device, a component of a plant, or a person. You create it with
@@ -46,11 +46,11 @@ in the FVLLMP dashboards.
 ### How this fits your own component-owner agent
 
 Your component-owner agent produces proposals and passes them to your
-development team's board. eagent can be the **owner behind each component or device**: the
+development team's board. eAgent can be the **owner behind each component or device**: the
 part that knows the target over time, watches it and answers about it.
 A practical split:
 
-| Your component-owner-agent | eagent instance (one per component/device) |
+| Your component-owner-agent | eAgent instance (one per component/device) |
 |---|---|
 | decides what to propose, talks to your people, posts L3 cards | holds the target's documentation, metrics, history and learned routines |
 | asks the instance for facts and diagnoses (`/chat`) | answers routine questions locally, deep ones through the model |
@@ -107,7 +107,7 @@ learning loop.
 | Runtime | Erlang/OTP 27, one rebar3 umbrella (apps above), Debian-based Docker image |
 | HTTP / WebSocket | Cowboy 2.12, JSON (jsx) |
 | State | ETS for reads, Mnesia on disk for durability, in the `/data` volume (profiles, procedures, runs, alerts, approvals, metrics) |
-| Retrieval | vecstore (eagent's local vector store): meaning (nomic-embed-text embeddings) and words (BM25), ranked together |
+| Retrieval | vecstore (eAgent's local vector store): meaning (nomic-embed-text embeddings) and words (BM25), ranked together |
 | Models | a local OpenAI-compatible server (in FVLLMP: Qwen3-Coder-Next through its router, pearl) |
 | Learning | the `learn` app (agentlearn): run traces, outcome scoring from metrics and feedback, procedure maturity (STEM-style lifecycle) |
 | Tools | built-in (device metrics, device API, knowledge base, translation, ask_owner), MCP servers (client from BeamAI) |
@@ -165,8 +165,8 @@ An instance always searches only its own documentation domain.
 
 ### From where
 
-- **Your containers**: eagent runs in a container too and is on the Docker
-  network **`eagent-acme`**, which only eagent and Acme's
+- **Your containers**: eAgent runs in a container too and is on the Docker
+  network **`eagent-acme`**, which only eAgent and Acme's
   containers join. Add it to your service (e.g. the component-owner-agent)
   as an external network and call `http://eagent:8080`:
 
@@ -185,9 +185,9 @@ An instance always searches only its own documentation domain.
       external: true
   ```
 
-  From that network only eagent is reachable (not the model servers or
+  From that network only eAgent is reachable (not the model servers or
   other stack services), and only with your token.
-- **Processes on eagent's machine**: `http://127.0.0.1:8080`.
+- **Processes on eAgent's machine**: `http://127.0.0.1:8080`.
 - **Browsers**: sign in at `/login` with your client token: the dashboard then shows only your team's instances, their
   statistics, alerts, history and owners map. Owner decisions need a
   person's token (below).
@@ -307,7 +307,7 @@ with a `job_id`; `GET /api/v1/instances/{id}/jobs/{job_id}` returns
 returns) or `"failed"` with `error`. Poll every few seconds. At most 4 jobs
 run at once per instance (`429` beyond). A job is visible only to the
 client that started it, is kept 24 hours after it finishes, and is lost if
-eagent restarts (`404`: start it again).
+eAgent restarts (`404`: start it again).
 
 Each requester (and conversation) has its own history with the instance's
 model: follow-up questions see that requester's earlier turns, never
@@ -360,7 +360,7 @@ When an answer was wrong, say what is right:
 
 The question then joins the instance's golden set (4.10), checked against
 your answer from then on → the response has `"golden_case": "case_…"`.
-Your correction is also what eagent's learning reads: corrections that
+Your correction is also what eAgent's learning reads: corrections that
 share a point (a convention, a unit, a step people expect) become a rule
 for the instance, used for its other questions too.
 
@@ -512,7 +512,7 @@ agrees with this one; what `correct_answer` in feedback creates). At most
 
 ### 4.11 Push instead of polling: webhooks, MQTT, history
 
-**Webhooks**: eagent posts events to your endpoint.
+**Webhooks**: eAgent posts events to your endpoint.
 
 | Request | What |
 |---|---|
@@ -545,11 +545,11 @@ def valid(secret, headers, body):
 A complete receiver (standard-library Python: signature and timestamp
 checked, repeated deliveries ignored, 204 at once, events handled in a
 worker thread) is `docs/examples/eagent_webhook_receiver.py` (also in your
-handover folder). Start it before creating the webhook: eagent checks that
+handover folder). Start it before creating the webhook: eAgent checks that
 the URL's host resolves on its networks (e.g. `http://coa-agent:8099/eagent`
 on `eagent-acme`).
 
-**Your MQTT broker**: on request, the operator connects eagent to your
+**Your MQTT broker**: on request, the operator connects eAgent to your
 broker (e.g. EMQX on the `eagent-acme` network): messages on your
 topic patterns (e.g. `factory/{device}/telemetry`, the same JSON as 4.5)
 become metrics of `acme-<device>`, and events about your instances are
@@ -579,8 +579,8 @@ it answers locally.
 
 ## 5. Recipes
 
-The curl lines assume `T` holds your client token and `E` is eagent's URL
-(`http://eagent:8080` from your containers, `http://127.0.0.1:8080` on eagent's machine).
+The curl lines assume `T` holds your client token and `E` is eAgent's URL
+(`http://eagent:8080` from your containers, `http://127.0.0.1:8080` on eAgent's machine).
 
 ### 5.1 A software component owner: the Simulation manager
 

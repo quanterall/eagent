@@ -16,6 +16,13 @@
 %%             at most hourly, as requester "monitor:check": that run is
 %%             learned like any request and trusted once its outcome scores,
 %%             so the check then runs without the model.
+%% Findings (kind finding, raised by another part of a product through
+%% raise/3: a detection, an inspection) are alerts too: one per instance and
+%% key; the same finding again adds an occurrence (count, last seen, the
+%% newest evidence, the higher severity) instead of a second alert. A person
+%% judges one with verdict/4: true_positive keeps it open, false_positive or
+%% benign resolves it; either way an alert.verdict event says who and why.
+%%
 %% An abnormal result opens an alert (one per instance and check); a normal
 %% one later resolves it. No data or not learned yet changes nothing. When a
 %% metric alert opens, the instance's model is asked once what is going on
@@ -26,7 +33,10 @@
 %%
 %% Profile setting `monitor` (device_profiles validates it), all optional:
 %%   enabled (default: true when a metric has a range), every_minutes (5),
-%%   window_minutes (10), checks ([]), analyze (true), cooldown_minutes (60).
+%%   window_minutes (10), checks ([]), analyze (true), cooldown_minutes (60),
+%%   judge (last: the last value decides, as for a device's pressure; window:
+%%   any value of the window outside the range does, as for a burst of failed
+%%   logins that is over before the next check).
 %%
 %% Alerts are kept in ETS and snapshotted to AGENTS_STATS_DIR
 %% (eagent_alerts.ets), resolved ones for 30 days.
@@ -45,9 +55,9 @@
 -module(eagent_monitor).
 -behaviour(gen_server).
 
--export([start_link/0, check_now/1, alerts/1, ack/2, status/1, settings/1, forget/1, raise/3, clear/2]).
+-export([start_link/0, check_now/1, alerts/1, ack/2, status/1, settings/1, forget/1, raise/3, clear/2, verdict/4]).
 -export([changed/1, deleted/1]).            %% from device_profiles
--export([metric_state/2, transitions/3]).   %% pure, for tests
+-export([metric_state/2, metric_state/3, transitions/3]).   %% pure, for tests
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(OPEN, eagent_alerts_open).
@@ -138,13 +148,28 @@ settings(P) ->
       window_ms => maps:get(<<"window_minutes">>, M, 10) * 60_000,
       checks => Checks,
       analyze => maps:get(<<"analyze">>, M, true),
-      cooldown_ms => maps:get(<<"cooldown_minutes">>, M, 60) * 60_000}.
+      cooldown_ms => maps:get(<<"cooldown_minutes">>, M, 60) * 60_000,
+      judge => case maps:get(<<"judge">>, M, <<"last">>) of <<"window">> -> window; _ -> last end}.
 
 %% -- Pure helpers -------------------------------------------------------------
 
 %% State of one ranged metric from its window summary.
 -spec metric_state(map(), {ok, map()} | {error, term()}) -> map().
-metric_state(#{<<"name">> := Name} = M, Summary) ->
+metric_state(M, Summary) -> metric_state(M, Summary, last).
+
+%% last: the last value against the range; window: the window's highest and
+%% lowest (a value out of range anywhere in it is abnormal, reported as the
+%% value).
+-spec metric_state(map(), {ok, map()} | {error, term()}, last | window) -> map().
+metric_state(M, {ok, #{max := Max, min := Min} = S}, window) ->
+    Lo = maps:get(<<"min">>, M, undefined),
+    Hi = maps:get(<<"max">>, M, undefined),
+    Value = if is_number(Hi), Max > Hi -> Max;
+               is_number(Lo), Min < Lo -> Min;
+               true -> maps:get(last, S)
+            end,
+    (metric_state(M, {ok, S#{last => Value}}, last))#{judge => window};
+metric_state(#{<<"name">> := Name} = M, Summary, _Judge) ->
     Lo = maps:get(<<"min">>, M, undefined),
     Hi = maps:get(<<"max">>, M, undefined),
     Base = #{key => <<"metric:", Name/binary>>, kind => metric, metric => Name,
@@ -232,10 +257,31 @@ handle_call({status, Id}, _From, #{status := St} = S) ->
     {reply, maps:with([Id], St), S};
 handle_call({raise, Inst, Key, Fields}, _From, S) ->
     case [A || #{key := K} = A <- open_of(Inst), K =:= Key] of
+        [#{kind := finding} = A | _] ->
+            %% the same finding again: one more occurrence, not a second alert
+            A1 = occurrence(A, Fields, now_ms()),
+            ets:insert(?TAB, {maps:get(id, A1), A1}),
+            {reply, {ok, A1}, save_soon(S)};
         [A | _] -> {reply, {ok, A}, S};
         [] ->
             A = open_alert(Inst, Fields#{key => Key}, now_ms()),
             {reply, {ok, A}, save_soon(S)}
+    end;
+handle_call({verdict, AlertId, Verdict, By, Note}, _From, S) ->
+    case ets:lookup(?TAB, AlertId) of
+        [{_, #{instance := Inst} = A}] ->
+            Now = now_ms(),
+            A1 = A#{verdict => atom_to_binary(Verdict), verdict_by => By, verdict_at => Now, verdict_note => Note},
+            ets:insert(?TAB, {AlertId, A1}),
+            publish(Inst, A1#{event => verdict}),
+            _ = case Verdict of
+                true_positive -> ok;
+                _ -> resolve(AlertId, Now)
+            end,
+            [{_, A2}] = ets:lookup(?TAB, AlertId),
+            {reply, {ok, A2}, save_soon(S)};
+        [] ->
+            {reply, {error, not_found}, S}
     end;
 handle_call({clear, Inst, Key}, _From, S) ->
     Ids = [Id || #{id := Id, key := K} <- open_of(Inst), K =:= Key],
@@ -389,7 +435,8 @@ limit(Key, Default) ->
 cycle(#{<<"id">> := Id} = P) ->
     Settings = settings(P),
     Window = maps:get(window_ms, Settings),
-    Metrics = [metric_state(M, catch device_metrics:summary(Id, maps:get(<<"name">>, M), #{window_ms => Window}))
+    Judge = maps:get(judge, Settings),
+    Metrics = [metric_state(M, catch device_metrics:summary(Id, maps:get(<<"name">>, M), #{window_ms => Window}), Judge)
                || M <- maps:get(<<"metrics">>, P, []),
                   maps:is_key(<<"min">>, M) orelse maps:is_key(<<"max">>, M)],
     Checks = [routine_check(Id, Msg) || Msg <- maps:get(checks, Settings), is_binary(Msg)],
@@ -492,6 +539,19 @@ raise(Inst, Key, Fields) ->
         Other -> {error, Other}
     end.
 
+%% A person's verdict on an alert (a finding, mostly): true_positive keeps it
+%% open (the attack was real; the alert stays until it is dealt with),
+%% false_positive or benign resolves it. By: who; Note: why (or null).
+-spec verdict(binary(), true_positive | false_positive | benign, binary() | null, binary() | null) ->
+    {ok, map()} | {error, not_found | term()}.
+verdict(AlertId, Verdict, By, Note) when Verdict =:= true_positive; Verdict =:= false_positive;
+                                         Verdict =:= benign ->
+    case catch gen_server:call(?MODULE, {verdict, AlertId, Verdict, By, Note}) of
+        {ok, A} -> {ok, A};
+        {error, _} = E -> E;
+        Other -> {error, Other}
+    end.
+
 -spec clear(binary(), binary()) -> ok.
 clear(Inst, Key) ->
     _ = catch gen_server:call(?MODULE, {clear, Inst, Key}),
@@ -501,14 +561,28 @@ clear(Inst, Key) ->
 
 open_alert(Inst, R, Now) ->
     Id = <<"alert_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
-    A = (maps:with([key, kind, metric, check, unit, min, max, value, window, detail, analysis, run_id], R))#{
+    A0 = (maps:with([key, kind, metric, check, unit, min, max, value, window, detail, analysis, run_id,
+                     %% a finding's: what it is, how bad, how sure, what shows it, and
+                     %% the domain's own fields (data, kept as given)
+                     title, description, severity_id, confidence, evidence, data], R))#{
         id => Id, instance => Inst, status => <<"open">>, opened_at => Now,
         analysis_status => case maps:is_key(analysis, R) of true -> <<"done">>; false -> null end},
+    A = case maps:get(kind, A0, undefined) of
+        finding -> A0#{occurrences => 1, last_seen => Now};
+        _ -> A0
+    end,
     ets:insert(?TAB, {Id, A}),
     ets:insert(?OPEN, {Inst, Id}),
     logger:notice("[eagent_monitor] alert ~s opened for ~s: ~s", [Id, Inst, maps:get(key, A)]),
     publish(Inst, A#{event => opened}),
     A.
+
+%% A finding seen again: count, last seen, newest evidence first (at most
+%% 20), the higher severity.
+occurrence(A, Fields, Now) ->
+    Ev = lists:sublist(maps:get(evidence, Fields, []) ++ maps:get(evidence, A, []), 20),
+    A#{occurrences => maps:get(occurrences, A, 1) + 1, last_seen => Now, evidence => Ev,
+       severity_id => max(maps:get(severity_id, A, 0), maps:get(severity_id, Fields, 0))}.
 
 resolve(AId, Now) ->
     case ets:lookup(?TAB, AId) of

@@ -1,12 +1,12 @@
 # learn
 
-eagent's learning layer (a port of agentlearn): it traces every request to
+eAgent's learning layer (a port of agentlearn): it traces every request to
 an instance, scores the runs from their outcomes, and turns what failed or
 worked into rules that are added to later requests. It runs in the same
 node as the agents app (`run.sh`); built and tested from the top level
 (`make test`).
 
-## How eagent uses it
+## How eAgent uses it
 
 `learn_profile_runner` is the entry point (`eagent_chat` calls it when the
 learn application runs):
@@ -34,7 +34,7 @@ under `learn_sup`. Its model: `learn_llm_cfg` (`AGENTLEARN_LLM_*`, else
 
 `learn_mem0_store` keeps traces, evaluation cases and runs, and the rules
 (knowledge) in ETS, persisted through the agents app's `ets_snapshot`: in
-eagent's Mnesia store when it runs (`AGENTS_DB_DIR`), else as files in
+eAgent's Mnesia store when it runs (`AGENTS_DB_DIR`), else as files in
 `AGENTLEARN_DATA_DIR`. Rules stay local by default (`knowledge_backend`
 local); mem0 is optional. `learn_kb_index` indexes them in the local vector
 store, tagged with the instances they came from.
@@ -46,7 +46,7 @@ store, tagged with the instances they came from.
 | `learn`, `learn_app`, `learn_sup` | API, application, supervisor |
 | `learn_engine` | traces, learn cycles, promotion (gen_server; in-flight traces in ETS) |
 | `learn_store`, `learn_mem0_store`, `learn_mem0`, `learn_mem0_cfg` | the store (local, or mem0) |
-| `learn_profile_runner` | eagent's runs (above) |
+| `learn_profile_runner` | eAgent's runs (above) |
 | `learn_tracer`, `learn_signal`, `learn_analyzer`, `learn_validator`, `learn_injector` | the plug-in behaviours |
 | `learn_generic_llm_tracer` | tracer (default) |
 | `learn_metrics_signal`, `learn_vllm_judge` | outcome from metrics; a model's judgement for runs without a device (`metrics_signal_fallback`) |

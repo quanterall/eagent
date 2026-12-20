@@ -9,6 +9,7 @@ extension() ->
     #{tools => [{run_code, eagent_run_code:tool_schema(), {eagent_run_code, tool}}],
       %% it only computes, and reaches no person
       public_tools => [<<"run_code">>],
+      v1_paths => [{<<"sandbox">>, <<"/api/v2/sandbox">>}, {<<"run_code">>, <<"/api/eagents/run_code">>}],
       routes => [{"/ws/sandbox", nova_sandbox_ws_handler, []},
                  %% its examples (code runs themselves: /ws/sandbox)
                  {"/api/v2/sandbox/examples",         sandbox_examples_handler, []},
