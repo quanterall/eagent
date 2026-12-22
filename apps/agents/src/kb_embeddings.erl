@@ -32,9 +32,16 @@ embed(Texts) ->
 
 -spec config() -> {ok, map()} | {error, term()}.
 config() ->
-    BaseUrl = setting("EMBEDDINGS_BASE_URL", embeddings_base_url, "VLLM_BASE_URL"),
+    %% EMBEDDINGS_* first; then the product's policy (models:endpoint/2), else
+    %% VLLM_* as always
+    {UrlFb, KeyFb} = case models:endpoint(embeddings, #{}) of
+        {ok, #{base_url := PU, api_key := PK}} -> {{value, binary_to_list(PU)}, {value, binary_to_list(PK)}};
+        {none, _} -> {{value, undefined}, {value, undefined}};
+        default -> {"VLLM_BASE_URL", "VLLM_API_KEY"}
+    end,
+    BaseUrl = setting("EMBEDDINGS_BASE_URL", embeddings_base_url, UrlFb),
     Model   = setting("EMBEDDINGS_MODEL", embeddings_model, undefined),
-    ApiKey  = setting("EMBEDDINGS_API_KEY", embeddings_api_key, "VLLM_API_KEY"),
+    ApiKey  = setting("EMBEDDINGS_API_KEY", embeddings_api_key, KeyFb),
     if
         BaseUrl =:= undefined -> {error, {embeddings_not_configured, base_url}};
         Model =:= undefined   -> {error, {embeddings_not_configured, model}};
@@ -99,6 +106,7 @@ setting(EnvVar, AppKey, FallbackEnv) ->
             case application:get_env(agents, AppKey) of
                 {ok, V} when is_binary(V), V =/= <<>> -> binary_to_list(V);
                 {ok, V} when is_list(V), V =/= ""     -> V;
+                _ when is_tuple(FallbackEnv)         -> element(2, FallbackEnv);
                 _ when FallbackEnv =/= undefined     -> non_empty(os:getenv(FallbackEnv));
                 _                                     -> undefined
             end;

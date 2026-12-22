@@ -3,7 +3,7 @@
 %% Supervision tree:
 %%
 %%   learn_sup  (one_for_one)
-%%   └── learn_mem0_store   (gen_server — mem0-backed persistence)
+%%   └── learn_kstore   (gen_server — mem0-backed persistence)
 %%
 %% The engine is started lazily via start_engine/1
 %% (learn_profile_runner:engine/0).
@@ -33,13 +33,16 @@ start_engine(Config) ->
 init([]) ->
     StoreSpec = #{
         id      => learn_store,
-        start   => {learn_mem0_store, start_link, []},
+        start   => {learn_kstore, start_link, []},
         restart => permanent,
         shutdown=> 5000,
         type    => worker,
-        modules => [learn_mem0_store]
+        modules => [learn_kstore]
     },
+    %% the episodic archive: every run with an outcome, beyond the store's window
+    ArchiveSpec = #{id => learn_archive, start => {learn_archive, start_link, []}, restart => permanent,
+                    shutdown => 5000, type => worker, modules => [learn_archive]},
     {ok, {
         #{strategy => one_for_one, intensity => 5, period => 60},
-        [StoreSpec]
+        [ArchiveSpec, StoreSpec]
     }}.

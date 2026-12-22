@@ -12,7 +12,9 @@
 %%            "refund_signer": {"url", "token_env"?} (pay_to's key, outside eagent: stablecoin refunds),
 %%            "upto": true (x402 "upto" too: a buyer signs for a quantity at most, is sold what is
 %%                    in stock, and pays for that only),
-%%            "sessions": true (MPP "session" too: a payment channel, a voucher a request; local ledger only)}
+%%            "sessions": true (MPP "session" too: a payment channel, a voucher a request; local ledger only),
+%%            "shop": {"url", "token_env"?} (another system's shop, commerce_shop_http: its catalog,
+%%                    prices, stock and orders are its own; no "catalog" here then)}
 %%   "buy":  {"signer": {"url", "token_env"?} (commerce_signer_http: a wallet outside eagent),
 %%            "account": "0x…" (the signer's, for stablecoin payments),
 %%            "sellers": [{"name", "url", "protocol", "merchant_id"?}] (the only ones it may buy from),
@@ -68,6 +70,15 @@ valid(#{} = C) ->
 valid(_) -> false.
 
 valid_sell(none) -> true;
+%% a shop elsewhere (commerce_shop_http): its own catalog, so none here
+valid_sell(#{<<"shop">> := #{<<"url">> := U} = Shop} = S) when is_binary(U) ->
+    not maps:is_key(<<"catalog">>, S)
+        andalso re:run(U, <<"^https?://">>) =/= nomatch
+        andalso is_binary(maps:get(<<"token_env">>, Shop, <<"x">>))
+        andalso maps:size(maps:without([<<"url">>, <<"token_env">>], Shop)) =:= 0
+        %% the rest as any seller's, with no catalog of its own
+        andalso valid_sell((maps:remove(<<"shop">>, S))#{<<"catalog">> => []});
+valid_sell(#{<<"shop">> := _}) -> false;
 valid_sell(#{<<"catalog">> := Cat} = S) when is_list(Cat), length(Cat) =< 200 ->
     lists:all(fun(#{<<"sku">> := Sku, <<"price">> := P} = I) ->
                       is_binary(Sku) andalso re:run(Sku, <<"^[A-Za-z0-9._-]{1,64}$">>) =/= nomatch
@@ -136,12 +147,57 @@ valid_buy(_) -> false.
 
 %% -- the shop (commerce_shop, context: the instance id) ------------------------------------
 
-quote(Inst, Sku, Qty) -> gen_server:call(?MODULE, {quote, Inst, Sku, Qty}).
-reserve(Inst, Order) -> gen_server:call(?MODULE, {reserve, Inst, Order}).
-confirm(Inst, Id, Receipt) -> after_stock(Inst, gen_server:call(?MODULE, {confirm, Inst, Id, Receipt})).
-release(Inst, Id) -> gen_server:call(?MODULE, {release, Inst, Id}).
+%% With a shop elsewhere (sell.shop): its quote, its hold, its sale; the sale is
+%% recorded here too (overview, CSV, refunds), its stock is not.
+quote(Inst, Sku, Qty) ->
+    case remote_shop(Inst) of
+        {ok, Shop} -> commerce_shop_http:quote(Shop, Sku, Qty);
+        none -> gen_server:call(?MODULE, {quote, Inst, Sku, Qty})
+    end.
+reserve(Inst, Order) ->
+    case remote_shop(Inst) of
+        {ok, Shop} ->
+            case commerce_shop_http:reserve(Shop, Order) of
+                {ok, Res} -> ok = gen_server:call(?MODULE, {remote_hold, Inst, Res}), {ok, Res};
+                E -> E
+            end;
+        none -> gen_server:call(?MODULE, {reserve, Inst, Order})
+    end.
+confirm(Inst, Id, Receipt) ->
+    case remote_shop(Inst) of
+        {ok, Shop} ->
+            case commerce_shop_http:confirm(Shop, Id, Receipt) of
+                {ok, _} -> gen_server:call(?MODULE, {remote_sale, Inst, Id, Receipt});
+                E -> _ = gen_server:call(?MODULE, {release, Inst, Id}), E
+            end;
+        none -> after_stock(Inst, gen_server:call(?MODULE, {confirm, Inst, Id, Receipt}))
+    end.
+release(Inst, Id) ->
+    _ = case remote_shop(Inst) of
+        {ok, Shop} -> commerce_shop_http:release(Shop, Id);
+        none -> ok
+    end,
+    gen_server:call(?MODULE, {release, Inst, Id}).
 %% A held order whose payment may have gone through (commerce_shop): kept held, on disk, until a person decides.
-unknown(Inst, Id, Why) -> gen_server:call(?MODULE, {unknown, Inst, Id, Why}).
+unknown(Inst, Id, Why) ->
+    _ = case remote_shop(Inst) of
+        {ok, Shop} -> commerce_shop_http:unknown(Shop, Id, Why);
+        none -> ok
+    end,
+    gen_server:call(?MODULE, {unknown, Inst, Id, Why}).
+
+%% The instance's shop elsewhere, if its profile names one: #{url, token}
+-spec remote_shop(binary()) -> {ok, commerce_shop_http:ctx()} | none.
+remote_shop(Inst) ->
+    case catch device_profiles:get_profile(Inst) of
+        {ok, #{<<"commerce">> := #{<<"sell">> := #{<<"shop">> := #{<<"url">> := U} = Shop}}}} ->
+            Token = case maps:get(<<"token_env">>, Shop, undefined) of
+                E when is_binary(E) -> case os:getenv(binary_to_list(E)) of false -> undefined; T -> list_to_binary(T) end;
+                _ -> undefined
+            end,
+            {ok, maps:filter(fun(_, V) -> V =/= undefined end, #{url => U, token => Token})};
+        _ -> none
+    end.
 
 -spec unknown_orders(binary()) -> [map()].
 unknown_orders(Inst) -> newest([O || {{unknown, I, _}, O} <- ets:tab2list(?TAB), I =:= Inst]).
@@ -149,7 +205,20 @@ unknown_orders(Inst) -> newest([O || {{unknown, I, _}, O} <- ets:tab2list(?TAB),
 %% A person's decision, from the chain: paid (the sale recorded, the stock taken) or
 %% not_paid (let go). By: who decided; Note: what they saw (a transaction hash).
 -spec resolve_order(binary(), binary(), paid | not_paid, map()) -> {ok, map()} | {error, not_found}.
-resolve_order(Inst, Id, Outcome, Who) -> after_stock(Inst, gen_server:call(?MODULE, {resolve, Inst, Id, Outcome, Who})).
+resolve_order(Inst, Id, Outcome, Who) ->
+    case remote_shop(Inst) of
+        {ok, Shop} ->
+            %% the shop's hold first: paid, its sale; not paid, its goods back
+            R = case Outcome of
+                paid -> commerce_shop_http:confirm(Shop, Id, #{<<"resolved">> => maps:get(by, Who, null)});
+                not_paid -> commerce_shop_http:release(Shop, Id)
+            end,
+            case R of
+                {error, Why} -> {error, {shop, Why}};
+                _ -> gen_server:call(?MODULE, {resolve, Inst, Id, Outcome, Who#{remote => true}})
+            end;
+        none -> after_stock(Inst, gen_server:call(?MODULE, {resolve, Inst, Id, Outcome, Who}))
+    end.
 
 %% A person gives money back for a sale (never an instance: no tool does this).
 %% The money goes back the way it came:
@@ -162,7 +231,15 @@ resolve_order(Inst, Id, Outcome, Who) -> after_stock(Inst, gen_server:call(?MODU
 %% being refunded counts until its answer comes. A transfer whose answer is lost
 %% counts as refunded (outcome_unknown): check the chain before giving more.
 -spec refund(binary(), binary(), map()) -> {ok, map()} | {error, binary()}.
-refund(Inst, Order, R) ->
+refund(Inst, Order, #{restock := N} = R) when is_integer(N), N > 0 ->
+    %% a shop elsewhere keeps its own stock: it takes goods back itself
+    case remote_shop(Inst) of
+        {ok, _} -> {error, <<"restock: the goods are the shop's (sell.shop); it takes them back itself">>};
+        none -> refund1(Inst, Order, R)
+    end;
+refund(Inst, Order, R) -> refund1(Inst, Order, R).
+
+refund1(Inst, Order, R) ->
     case gen_server:call(?MODULE, {refund_begin, Inst, Order, maps:get(amount, R, all), maps:get(restock, R, 0)}) of
         {ok, Amount, Sale} ->
             Res = try money_back(Inst, Sale, Amount, R)
@@ -593,11 +670,22 @@ tool(Name, Args) ->
         _ -> {error, iolist_to_binary([atom_to_list(Name), " is only for eagent instances"])}
     end.
 
+%% the instance's own products: the profile's catalog, and those added since
+local_products(Id, Sell) ->
+    [view_product(Id, Sku) || #{<<"sku">> := Sku} <- maps:get(<<"catalog">>, Sell, [])] ++
+        [Pr || {{product, I, Sku}, Pr} <- ets:tab2list(?TAB), I =:= Id,
+               not lists:any(fun(#{<<"sku">> := S}) -> S =:= Sku end, maps:get(<<"catalog">>, Sell, []))].
+
 run(commerce_catalog, _A, Id, P) ->
     Sell = sell_cfg(P),
-    Products = [view_product(Id, Sku) || #{<<"sku">> := Sku} <- maps:get(<<"catalog">>, Sell, [])] ++
-               [Pr || {{product, I, Sku}, Pr} <- ets:tab2list(?TAB), I =:= Id,
-                      not lists:any(fun(#{<<"sku">> := S}) -> S =:= Sku end, maps:get(<<"catalog">>, Sell, []))],
+    Products = case remote_shop(Id) of
+        {ok, Shop} ->
+            case commerce_shop_http:catalog(Shop) of
+                {ok, Ps} -> Ps;
+                {error, Why} -> throw({error, iolist_to_binary(["commerce_catalog: the shop did not answer: ", fmt(Why)])})
+            end;
+        none -> local_products(Id, Sell)
+    end,
     {ok, #{<<"products">> => [maps:without([held], X) || X <- Products],
            <<"protocols">> => maps:get(<<"protocols">>, Sell, ?PROTOCOLS),
            <<"endpoints">> => #{Pr => <<"/commerce/", Id/binary, "/", Pr/binary>>
@@ -606,6 +694,9 @@ run(commerce_sales, A, Id, _P) ->
     {ok, #{<<"sales">> => [view(S) || S <- lists:sublist(sales(Id), clamp(maps:get(<<"limit">>, A, 20)))]}};
 run(commerce_purchases, A, Id, _P) ->
     {ok, #{<<"purchases">> => [view(S) || S <- lists:sublist(purchases(Id), clamp(maps:get(<<"limit">>, A, 20)))]}};
+run(commerce_sell, _A, Id, P) when is_map_key(<<"shop">>, map_get(<<"sell">>, map_get(<<"commerce">>, P))) ->
+    _ = Id,
+    throw({error, <<"commerce_sell: this instance sells from another system's shop; its prices and stock are that shop's">>});
 run(commerce_sell, A, Id, P) ->
     _ = sell_cfg(P),
     Sku = text(<<"sku">>, A),
@@ -1096,6 +1187,19 @@ handle_call({confirm, Inst, Id, Receipt}, _F, #{holds := H} = S) ->
             {reply, {ok, Sale}, S#{holds := H1}};
         error -> {reply, {error, no_hold}, S}
     end;
+%% a shop elsewhere: its hold mirrored here (for the sale's record), its sale recorded, no stock touched
+handle_call({remote_hold, Inst, #{order := Id} = Res}, _F, #{holds := H} = S) ->
+    {reply, ok, S#{holds := H#{{Inst, Id} => Res}}};
+handle_call({remote_sale, Inst, Id, Receipt}, _F, #{holds := H} = S) ->
+    case maps:take({Inst, Id}, H) of
+        {Res, H1} ->
+            Sale = Res#{receipt => Receipt, at => now_ms(), shop => remote},
+            ets:insert(?TAB, {{sale, Inst, Id}, Sale}),
+            save(S),
+            _ = catch eagent_events:emit(<<"commerce.sold">>, Inst, maps:without([receipt], Sale)),
+            {reply, {ok, Sale}, S#{holds := H1}};
+        error -> {reply, {error, no_hold}, S}
+    end;
 handle_call({release, Inst, Id}, _F, #{holds := H} = S) ->
     {reply, ok, S#{holds := maps:remove({Inst, Id}, H)}};
 handle_call({unknown, Inst, Id, Why}, _F, #{holds := H} = S) ->
@@ -1114,9 +1218,11 @@ handle_call({resolve, Inst, Id, Outcome, Who}, _F, S) ->
             ets:delete(?TAB, K),
             R = case Outcome of
                 paid ->
-                    {ok, P} = lookup(Inst, Sku),
-                    ets:insert(?TAB, {{product, Inst, Sku}, P#{<<"stock">> => maps:get(<<"stock">>, P) - Q}}),
-                    Sale = (maps:without([why], U))#{receipt => #{resolved => Who}, at => now_ms()},
+                    _ = maps:get(remote, Who, false) orelse begin
+                        {ok, P} = lookup(Inst, Sku),
+                        ets:insert(?TAB, {{product, Inst, Sku}, P#{<<"stock">> => maps:get(<<"stock">>, P) - Q}})
+                    end,
+                    Sale = (maps:without([why], U))#{receipt => #{resolved => maps:remove(remote, Who)}, at => now_ms()},
                     ets:insert(?TAB, {{sale, Inst, Id}, Sale}),
                     _ = catch eagent_events:emit(<<"commerce.sold">>, Inst, maps:without([receipt], Sale)),
                     {ok, Sale};

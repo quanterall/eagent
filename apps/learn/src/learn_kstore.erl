@@ -1,37 +1,28 @@
-%% learn_mem0_store.erl
+%% learn_kstore.erl: the learning store, in this node
 %%
-%% Drop-in replacement for learn_store.erl using mem0 instead of SQLite.
+%% Knowledge items, traces, eval cases and eval runs, in ETS:
+%%   Knowledge items  persistent: their table is snapshotted right after every change, and
+%%                    ranked by learn_kb_index in the node's vector store (vecstore), with a
+%%                    keyword scan when that is not available
+%%   Traces           a rolling window of the latest (MAX_TRACES); the long record of runs is
+%%                    learn_archive's
+%%   Eval cases, runs snapshotted every 60 s and at shutdown
 %%
-%% Architecture:
-%%   Knowledge items  → mem0  (persistent, semantic search built-in)
-%%   Traces           → ETS   (transient — consumed by learning cycle)
-%%   Eval cases       → ETS   (provided per-session by the user)
-%%   Eval runs        → ETS   (transient results)
+%% Persistence: with AGENTLEARN_DATA_DIR (or the learn `data_dir` setting) the tables are
+%% snapshotted there and reloaded at start; unset = memory only, said at start.
 %%
-%% The ETS tables act as an in-process cache and fast lookup layer.
-%% Knowledge items are also cached in ETS after loading from mem0 on startup.
+%% A knowledge write answers whether it is kept (the review of 20 December 2026: a write
+%% that failed was reported as kept, and its promotion counted): ok once the snapshot is
+%% written (or when the store is memory only, as configured), {error, {unsaved, Why}} when
+%% it isn't. The item stays in memory, and the snapshot is tried again every minute until it
+%% is written (status/1: unsaved_since). Searches rank only the items a filter admits (a
+%% status, an instance), inside the ranking, so other instances' items never crowd them out.
 %%
-%% Persistence of traces, eval cases and eval runs (knowledge lives in mem0):
-%% with AGENTLEARN_DATA_DIR (or the agentlearn `data_dir` setting) those ETS
-%% tables are snapshotted every 60 s and at shutdown, and reloaded at start.
-%% Unset (the default) = memory only, as before.
-%%
-%% Knowledge backend (AGENTLEARN_KNOWLEDGE_BACKEND, else the agentlearn
-%% `knowledge_backend` setting):
-%%   local (default)  knowledge items stay in this node: their ETS table is
-%%                    snapshotted with the others (and right after every
-%%                    change), and ranked by learn_kb_index in the
-%%                    node's vector store (vecstore), with a
-%%                    keyword scan when that is not available. No mem0.
-%%   mem0             as described above and below.
-%%
-%% Lazy mem0 sync (backend mem0):
-%%   • Writes that change knowledge content    → immediate mem0 call
-%%   • Writes that change only counters/status → ETS immediately,
-%%     async sync to mem0 every sync_interval_ms (default 60s)
-%%     This avoids a mem0 round-trip on every single agent execution.
+%% The mem0 backend was removed on 20 December 2026: unused, a Python service in an
+%% otherwise local stack, and it lost writes silently. AGENTLEARN_KNOWLEDGE_BACKEND=mem0 is
+%% logged as an error at start, and this store used.
 
--module(learn_mem0_store).
+-module(learn_kstore).
 -behaviour(gen_server).
 
 -include("learn.hrl").
@@ -49,28 +40,27 @@
     store_eval_case/2, list_eval_cases/2, count_eval_cases/1,
     store_eval_run/2, get_eval_run/2,
     count_by_status/1, count_traces/1,
+    query/5, status/1,
     %% Extended for episodic persistence shim
     raw_exec/3, raw_query/3,
-    knowledge_backend/0       %% local | mem0
+    knowledge_backend/0       %% local
 ]).
 
 -export([init/1, handle_call/3, handle_cast/2,
          handle_info/2, terminate/2, code_change/3]).
 
--define(SYNC_INTERVAL_MS, 60_000).  %% Flush dirty counters to mem0 every minute
 -define(MAX_TRACES,        2_000).  %% Rolling window of traces in ETS
 -define(SNAPSHOT_MS,      60_000).  %% Trace/eval snapshot interval (when persisting)
 
 %% ETS table names
--define(TAB_KNOWLEDGE, al_knowledge).   %% {item_id, #knowledge_item{}, mem0_id}
--define(TAB_MEM0_IDS,  al_mem0_ids).   %% {item_id, mem0_id}
--define(TAB_DIRTY,     al_dirty).      %% {item_id} — needs mem0 sync
+-define(TAB_KNOWLEDGE, al_knowledge).   %% {item_id, #knowledge_item{}}
 -define(TAB_TRACES,    al_traces).     %% {trace_id, #trace{}}
 -define(TAB_EVAL,      al_eval).       %% {eval_id, #eval_case{}}
 -define(TAB_EVAL_RUNS, al_eval_runs).  %% {run_id, #eval_run_report{}}
 
 -record(state, {
-    sync_timer :: reference()
+    %% when knowledge last failed to be written, until a write succeeds
+    unsaved_since = undefined :: undefined | integer()
 }).
 
 %% ---------------------------------------------------------------------------
@@ -86,8 +76,12 @@ get_item(Pid, Id)                      -> gen_server:call(Pid, {get_item, Id}).
 update_item(Pid, Item)                 -> gen_server:call(Pid, {update_item, Item}, 30_000).
 list_all(Pid, Status)                  -> gen_server:call(Pid, {list_all, Status}).
 list_pinned(Pid, Status)               -> gen_server:call(Pid, {list_pinned, Status}).
-query(Pid, Ctx, Status, Limit)         -> gen_server:call(Pid, {query, Ctx, Status, Limit}, 30_000).
-hybrid_query(Pid, Ctx, Status, Limit)  -> gen_server:call(Pid, {query, Ctx, Status, Limit}, 30_000).
+query(Pid, Ctx, Status, Limit)         -> query(Pid, Ctx, Status, Limit, #{}).
+%% Opts: instance => Id, only the items that instance may be offered (learn_kstore_injector)
+query(Pid, Ctx, Status, Limit, Opts)   -> gen_server:call(Pid, {query, Ctx, Status, Limit, Opts}, 30_000).
+%% #{backend, persistent, unsaved_since, items}
+status(Pid)                            -> gen_server:call(Pid, status).
+hybrid_query(Pid, Ctx, Status, Limit)  -> query(Pid, Ctx, Status, Limit, #{}).
 update_effectiveness(Pid, Id, Helped)  -> gen_server:cast(Pid, {update_effectiveness, Id, Helped}).
 deprecate(Pid, Id, Reason)             -> gen_server:call(Pid, {deprecate, Id, Reason}, 30_000).
 store_trace(Pid, Trace)                -> gen_server:cast(Pid, {store_trace, Trace}).
@@ -112,21 +106,13 @@ raw_query(_Pid, _Sql, _Params)         -> [].       %% no-op
 %% ===========================================================================
 
 init(Opts) ->
-    learn_mem0_cfg:set(maps:with(
-        [base_url, api_key, user_id, agent_id], Opts)),
-
-    %% Create ETS tables
-    ets:new(?TAB_MEM0_IDS,  [named_table, set, public]),
-    ets:new(?TAB_DIRTY,     [named_table, set, public]),
+    _ = Opts,
     process_flag(trap_exit, true),          %% so terminate/2 writes the snapshot
     Dir = ets_snapshot:usable_dir(data_dir()),
     Backend = knowledge_backend(),
     put(knowledge_backend, Backend),
     KnowledgeOpts = [named_table, set, public, {keypos, 1}, {read_concurrency, true}],
-    case Backend of
-        local -> ets_snapshot:restore(?TAB_KNOWLEDGE, Dir, fun() -> ets:new(?TAB_KNOWLEDGE, KnowledgeOpts) end);
-        mem0  -> ets:new(?TAB_KNOWLEDGE, KnowledgeOpts)
-    end,
+    ets_snapshot:restore(?TAB_KNOWLEDGE, Dir, fun() -> ets:new(?TAB_KNOWLEDGE, KnowledgeOpts) end),
     [ets_snapshot:restore(T, Dir, fun() -> ets:new(T, TOpts) end)
      || {T, TOpts} <- [{?TAB_TRACES,    [named_table, ordered_set, public, {keypos, 1}]},
                       {?TAB_EVAL,      [named_table, set, public, {keypos, 1}]},
@@ -134,35 +120,26 @@ init(Opts) ->
     case Dir of
         undefined -> ok;
         _ ->
-            logger:info("[mem0_store] persisting traces to ~s (~p restored)",
+            logger:info("[kstore] persisting to ~s (~p trace(s) restored)",
                         [Dir, ets:info(?TAB_TRACES, size)]),
             erlang:send_after(?SNAPSHOT_MS, self(), snapshot)
     end,
     put(snapshot_dir, Dir),
 
-    case Backend of
-        mem0 ->
-            %% Load knowledge from mem0 into ETS cache (async — don't block init)
-            spawn(fun() -> load_from_mem0() end);
-        local ->
-            Count = ets:info(?TAB_KNOWLEDGE, size),
-            logger:info("[mem0_store] knowledge backend local: ~p item(s)~s", [Count,
-                        case Dir of undefined -> " (memory only: no AGENTLEARN_DATA_DIR)"; _ -> "" end]),
-            %% the index may be older or empty (new vector store): rebuild it
-            %% once the node's vector store is up, without blocking init
-            spawn(fun() -> reindex_when_available(30) end)
-    end,
-
-    %% Start dirty-sync timer
-    Timer = erlang:send_after(?SYNC_INTERVAL_MS, self(), sync_dirty),
-    {ok, #state{sync_timer = Timer}}.
+    Count = ets:info(?TAB_KNOWLEDGE, size),
+    logger:info("[kstore] knowledge: ~p item(s)~s", [Count,
+                case Dir of undefined -> " (memory only: no AGENTLEARN_DATA_DIR)"; _ -> "" end]),
+    %% the index may be older or empty (new vector store): rebuild it
+    %% once the node's vector store is up, without blocking init
+    spawn(fun() -> reindex_when_available(30) end),
+    {ok, #state{}}.
 
 %% ---------------------------------------------------------------------------
 %% handle_call
 %% ---------------------------------------------------------------------------
 
 handle_call({store_knowledge, Item}, _From, State) ->
-    {reply, do_store(Item), State};
+    kept(do_store(Item), State);
 
 handle_call({get_item, Id}, _From, State) ->
     Reply = case ets:lookup(?TAB_KNOWLEDGE, Id) of
@@ -172,7 +149,10 @@ handle_call({get_item, Id}, _From, State) ->
     {reply, Reply, State};
 
 handle_call({update_item, Item}, _From, State) ->
-    {reply, do_store(Item), State};
+    kept(do_store(Item), State);
+handle_call(status, _From, #state{unsaved_since = U} = State) ->
+    {reply, #{backend => local, persistent => get(snapshot_dir) =/= undefined, unsaved_since => U,
+              items => ets:info(?TAB_KNOWLEDGE, size)}, State};
 
 handle_call({list_all, Status}, _From, State) ->
     Items = all_items(),
@@ -188,8 +168,8 @@ handle_call({list_pinned, Status}, _From, State) ->
                   status_matches(I#knowledge_item.status, Status)],
     {reply, Items, State};
 
-handle_call({query, Ctx, Status, Limit}, _From, State) ->
-    Reply = do_search(Ctx, Status, Limit),
+handle_call({query, Ctx, Status, Limit, Opts}, _From, State) ->
+    Reply = do_search(Ctx, Status, Limit, Opts),
     {reply, Reply, State};
 
 handle_call({deprecate, Id, _Reason}, _From, State) ->
@@ -197,8 +177,7 @@ handle_call({deprecate, Id, _Reason}, _From, State) ->
         [{_, Item}] ->
             Updated = Item#knowledge_item{status = deprecated},
             ets:insert(?TAB_KNOWLEDGE, {Id, Updated}),
-            persist_change(Id),
-            {reply, ok, State};
+            kept(save_knowledge(), State);
         [] ->
             {reply, {error, not_found}, State}
     end;
@@ -222,6 +201,7 @@ handle_call({store_trace_if, #trace{trace_id = Id} = Trace, Seen}, _From, State)
     case Current =:= Seen of
         true ->
             ets:insert(?TAB_TRACES, {Id, Trace}),
+            ok = learn_archive:add(Trace),
             evict_old_traces(),
             {reply, ok, State};
         false ->
@@ -305,18 +285,16 @@ handle_cast({update_effectiveness, Id, Helped}, State) ->
                 effectiveness_rate = ER,
                 last_injected_at = erlang:system_time(millisecond)
             },
-            ets:insert(?TAB_KNOWLEDGE, {Id, Updated}),
-            case get(knowledge_backend) of
-                mem0  -> ets:insert(?TAB_DIRTY, {Id});   %% lazy sync
-                local -> ok                              %% next snapshot
-            end
-        ;
+            %% counters: kept with the next snapshot (a minute at most)
+            ets:insert(?TAB_KNOWLEDGE, {Id, Updated});
         [] -> ok
     end,
     {noreply, State};
 
 handle_cast({store_trace, Trace}, State) ->
     ets:insert(?TAB_TRACES, {Trace#trace.trace_id, Trace}),
+    %% the long record of runs (the window below keeps the latest only)
+    ok = learn_archive:add(Trace),
     %% Rolling window — evict oldest if over limit
     evict_old_traces(),
     {noreply, State};
@@ -350,44 +328,41 @@ handle_cast(_Msg, State) -> {noreply, State}.
 %% handle_info — periodic dirty sync
 %% ---------------------------------------------------------------------------
 
-handle_info(sync_dirty, State) ->
-    DirtyIds = [Id || {Id} <- ets:tab2list(?TAB_DIRTY)],
-    case DirtyIds of
-        [] -> ok;
-        _  ->
-            logger:debug("[mem0_store] syncing ~w dirty items to mem0",
-                         [length(DirtyIds)]),
-            spawn(fun() ->
-                lists:foreach(fun sync_item_to_mem0/1, DirtyIds),
-                %% Clear dirty set after sync
-                lists:foreach(fun(Id) -> ets:delete(?TAB_DIRTY, Id) end, DirtyIds)
-            end)
-    end,
-    Timer = erlang:send_after(?SYNC_INTERVAL_MS, self(), sync_dirty),
-    {noreply, State#state{sync_timer = Timer}};
-
 handle_info(snapshot, State) ->
-    save_snapshot(),
+    %% the knowledge table is in the snapshot: a write that failed is tried again here
+    State1 = case save_snapshot() of
+                 ok -> saved(State);
+                 {error, _} -> State
+             end,
     erlang:send_after(?SNAPSHOT_MS, self(), snapshot),
-    {noreply, State};
+    {noreply, State1};
 handle_info(_Info, State) -> {noreply, State}.
 
 terminate(_Reason, _State) ->
-    %% Flush all dirty items synchronously on shutdown (backend mem0)
-    DirtyIds = [Id || {Id} <- ets:tab2list(?TAB_DIRTY)],
-    [lists:foreach(fun sync_item_to_mem0/1, DirtyIds) || get(knowledge_backend) =:= mem0],
-    save_snapshot(),
+    _ = save_snapshot(),
     ok.
+
+%% A knowledge write's answer: ok once it is kept; {error, {unsaved, Why}} when the snapshot
+%% failed (the item stays in memory, and the snapshot is tried again every minute).
+kept(ok, State) -> {reply, ok, saved(State)};
+kept({error, Why}, #state{unsaved_since = U} = State) ->
+    Since = case U of undefined -> erlang:system_time(millisecond); _ -> U end,
+    {reply, {error, {unsaved, Why}}, State#state{unsaved_since = Since}}.
+
+saved(#state{unsaved_since = undefined} = State) -> State;
+saved(#state{unsaved_since = U} = State) ->
+    logger:notice("[kstore] knowledge written again, unsaved since ~p ms ago",
+                  [erlang:system_time(millisecond) - U]),
+    State#state{unsaved_since = undefined}.
 
 save_snapshot() ->
     case get(snapshot_dir) of
         undefined -> ok;
         Dir ->
-            Tabs = [?TAB_TRACES, ?TAB_EVAL, ?TAB_EVAL_RUNS] ++
-                   [?TAB_KNOWLEDGE || get(knowledge_backend) =:= local],
+            Tabs = [?TAB_TRACES, ?TAB_EVAL, ?TAB_EVAL_RUNS, ?TAB_KNOWLEDGE],
             case ets_snapshot:save(Tabs, Dir) of
                 ok -> ok;
-                {error, R} -> logger:warning("[mem0_store] snapshot to ~s failed: ~p", [Dir, R])
+                {error, R} = E -> logger:warning("[kstore] snapshot to ~s failed: ~p", [Dir, R]), E
             end
     end.
 
@@ -404,95 +379,46 @@ code_change(_OldVsn, State, _Extra) -> {ok, State}.
 %% ===========================================================================
 
 do_store(Item) ->
-    do_store(get(knowledge_backend), Item).
-
-do_store(local, Item) ->
     Id = Item#knowledge_item.item_id,
     ets:insert(?TAB_KNOWLEDGE, {Id, Item}),
-    save_knowledge(),
     case learn_kb_index:index(Item) of
         ok -> ok;
         {error, unavailable} -> ok;
-        {error, R} -> logger:warning("[mem0_store] could not index ~s: ~p (keyword search only)", [Id, R])
+        {error, R} -> logger:warning("[kstore] could not index ~s: ~p (keyword search only)", [Id, R])
     end,
-    ok;
-do_store(mem0, Item) ->
-    Id       = Item#knowledge_item.item_id,
-    Text     = format_memory_text(Item),
-    Metadata = item_to_metadata(Item),
+    save_knowledge().
 
-    %% Check if we already have a mem0 id for this item
-    case ets:lookup(?TAB_MEM0_IDS, Id) of
-        [{_, Mem0Id}] ->
-            %% Update: in mem0 v1 we delete + re-add for full metadata update
-            catch learn_mem0:delete(Mem0Id),
-            add_to_mem0(Id, Text, Metadata);
-        [] ->
-            add_to_mem0(Id, Text, Metadata)
-    end,
-    ets:insert(?TAB_KNOWLEDGE, {Id, Item}),
-    ok.
-
-add_to_mem0(ItemId, Text, Metadata) ->
-    case learn_mem0:add(Text, Metadata, false) of
-        {ok, Mem0Id} ->
-            ets:insert(?TAB_MEM0_IDS, {ItemId, Mem0Id});
-        {error, deduplicated} ->
-            %% mem0 considers this a duplicate — search to find its id
-            case learn_mem0:search(Text, 1) of
-                {ok, [#{<<"id">> := Mem0Id} | _]} ->
-                    ets:insert(?TAB_MEM0_IDS, {ItemId, Mem0Id});
-                _ -> ok
-            end;
-        {error, Reason} ->
-            logger:warning("[mem0_store] add failed for ~s: ~p", [ItemId, Reason])
-    end.
-
-sync_item_to_mem0(ItemId) ->
-    case ets:lookup(?TAB_KNOWLEDGE, ItemId) of
-        [{_, Item}] ->
-            Text     = format_memory_text(Item),
-            Metadata = item_to_metadata(Item),
-            case ets:lookup(?TAB_MEM0_IDS, ItemId) of
-                [{_, Mem0Id}] ->
-                    %% Update text + delete/re-add for metadata
-                    catch learn_mem0:delete(Mem0Id),
-                    add_to_mem0(ItemId, Text, Metadata);
-                [] ->
-                    add_to_mem0(ItemId, Text, Metadata)
-            end;
-        [] -> ok
-    end.
-
-do_search(Query, Status, Limit) ->
+%% The Limit best items for Query that the filter admits: the status (undefined: any) and,
+%% with Opts instance => Id, the items that instance may be offered. The filter is applied
+%% inside the ranking (the vector store's, or the keyword scan), so that items left out never
+%% take a place among the Limit.
+do_search(Query, Status, Limit, Opts) ->
     StatusStr = case Status of
         undefined -> undefined;
         S when is_atom(S) -> atom_to_binary(S, utf8);
         S -> S
     end,
-    Found = case get(knowledge_backend) of
-        local ->
-            case learn_kb_index:search(Query, Limit * 2) of
-                {ok, Ids} -> {ok, [#{<<"metadata">> => #{<<"item_id">> => Id}} || Id <- Ids]};
-                Err -> Err
-            end;
-        mem0 ->
-            learn_mem0:search(Query, Limit * 2)
-    end,
-    case Found of
-        {ok, Results} ->
-            ItemIds = [maps:get(<<"item_id">>, maps:get(<<"metadata">>, R, #{}), undefined)
-                       || R <- Results],
-            ValidIds = [Id || Id <- ItemIds, Id =/= undefined],
-            Items = [Item
-                     || Id <- ValidIds,
-                        {_, Item} <- ets:lookup(?TAB_KNOWLEDGE, Id),
-                        status_matches(Item#knowledge_item.status, StatusStr)],
-            lists:sublist(Items, Limit);
+    %% instance => Id (undefined: a run of no instance): only what it may be offered; without
+    %% the option, every instance's
+    ForInstance = case maps:find(instance, Opts) of
+                      {ok, Inst} -> fun(I) -> learn_kstore_injector:for_instance(I, Inst) end;
+                      error -> fun(_) -> true end
+                  end,
+    Admits = fun(#knowledge_item{status = St} = I) ->
+                 status_matches(St, StatusStr) andalso ForInstance(I)
+             end,
+    Filter = fun(_DocId, Meta) ->
+                 case ets:lookup(?TAB_KNOWLEDGE, maps:get(<<"item_id">>, Meta, undefined)) of
+                     [{_, Item}] -> Admits(Item);
+                     [] -> false
+                 end
+             end,
+    case learn_kb_index:search(Query, Limit, #{filter => Filter}) of
+        {ok, Ids} ->
+            [Item || Id <- lists:sublist(Ids, Limit), {_, Item} <- ets:lookup(?TAB_KNOWLEDGE, Id)];
         {error, _} ->
-            %% Fallback: keyword search over the ETS cache, ranked by how
-            %% many of the query's words (4+ letters) an item contains
-            Items = filter_by_status(all_items(), StatusStr),
+            %% Fallback: keyword search over the table, ranked by how many of the query's
+            %% words (4+ letters) an item contains
             Words = [W || W <- re:split(string:lowercase(Query), <<"[^\\p{L}\\p{N}]+">>,
                                         [unicode, ucp, {return, binary}]),
                           string:length(W) >= 4],
@@ -503,19 +429,8 @@ do_search(Query, Status, Limit) ->
                     0 -> false;
                     N -> {true, {N, I}}
                 end
-            end, Items),
+            end, [I || I <- all_items(), Admits(I)]),
             [I || {_, I} <- lists:sublist(lists:reverse(lists:keysort(1, Scored)), Limit)]
-    end.
-
-%% Backend local: a status change is a change worth keeping right away.
-persist_change(Id) ->
-    case get(knowledge_backend) of
-        mem0 ->
-            ets:insert(?TAB_DIRTY, {Id}),
-            %% Status change → sync now rather than waiting for timer
-            spawn(fun() -> sync_item_to_mem0(Id) end);
-        local ->
-            save_knowledge()
     end.
 
 save_knowledge() ->
@@ -524,20 +439,24 @@ save_knowledge() ->
         Dir ->
             case ets_snapshot:save([?TAB_KNOWLEDGE], Dir) of
                 ok -> ok;
-                {error, R} -> logger:warning("[mem0_store] saving knowledge to ~s failed: ~p", [Dir, R])
+                {error, R} = E -> logger:warning("[kstore] saving knowledge to ~s failed: ~p", [Dir, R]), E
             end
     end.
 
--spec knowledge_backend() -> local | mem0.
+%% Always local; the mem0 backend was removed (20 December 2026): asking for it is an error,
+%% said at start.
+-spec knowledge_backend() -> local.
 knowledge_backend() ->
     V = case os:getenv("AGENTLEARN_KNOWLEDGE_BACKEND") of
         E when is_list(E), E =/= "" -> E;
         _ -> application:get_env(learn, knowledge_backend, local)
     end,
     case string:lowercase(to_list(V)) of
-        "mem0" -> mem0;
-        _      -> local
-    end.
+        "local" -> ok;
+        Other -> logger:error("[kstore] knowledge backend ~s is not available (mem0 was removed on 20 December "
+                              "2026): the local store is used", [Other])
+    end,
+    local.
 
 to_list(A) when is_atom(A) -> atom_to_list(A);
 to_list(B) when is_binary(B) -> binary_to_list(B);
@@ -545,96 +464,17 @@ to_list(L) -> L.
 
 %% Wait (up to Tries x 2 s) for the node's vector store, then index every item.
 reindex_when_available(0) ->
-    logger:info("[mem0_store] no vector store in this node: knowledge search is by keyword");
+    logger:info("[kstore] no vector store in this node: knowledge search is by keyword");
 reindex_when_available(Tries) ->
     case learn_kb_index:available() of
         true ->
             Items = [I || {_, I} <- ets:tab2list(?TAB_KNOWLEDGE)],
             N = learn_kb_index:reindex(Items),
-            logger:info("[mem0_store] indexed ~p of ~p knowledge item(s) in the vector store",
+            logger:info("[kstore] indexed ~p of ~p knowledge item(s) in the vector store",
                         [N, length(Items)]);
         false ->
             receive after 2000 -> ok end,
             reindex_when_available(Tries - 1)
-    end.
-
-load_from_mem0() ->
-    case learn_mem0:get_all() of
-        {ok, Results} ->
-            Items = lists:filtermap(fun(R) ->
-                Meta = maps:get(<<"metadata">>, R, #{}),
-                case maps:get(<<"type">>, Meta, undefined) of
-                    <<"knowledge_item">> ->
-                        Item = metadata_to_item(R),
-                        Id   = Item#knowledge_item.item_id,
-                        ets:insert(?TAB_KNOWLEDGE, {Id, Item}),
-                        Mem0Id = maps:get(<<"id">>, R),
-                        ets:insert(?TAB_MEM0_IDS, {Id, Mem0Id}),
-                        {true, Item};
-                    _ -> false
-                end
-            end, Results),
-            logger:info("[mem0_store] loaded ~w knowledge items from mem0",
-                        [length(Items)]);
-        {error, Reason} ->
-            logger:warning("[mem0_store] could not load from mem0: ~p  "
-                           "(is mem0 server running at ~s?)",
-                           [Reason, learn_mem0_cfg:base_url()])
-    end.
-
-%% ===========================================================================
-%% Serialisation helpers
-%% ===========================================================================
-
-format_memory_text(#knowledge_item{content = C, applies_when = AW}) ->
-    <<C/binary, "\n\nApplies when: ", AW/binary>>.
-
-item_to_metadata(I) ->
-    #{
-        <<"type">>                   => <<"knowledge_item">>,
-        <<"item_id">>                => I#knowledge_item.item_id,
-        <<"fix_type">>               => atom_to_binary(I#knowledge_item.fix_type, utf8),
-        <<"status">>                 => atom_to_binary(I#knowledge_item.status, utf8),
-        <<"priority">>               => atom_to_binary(I#knowledge_item.priority, utf8),
-        <<"tags">>                   => jiffy:encode(I#knowledge_item.tags),
-        <<"source_trace_ids">>       => jiffy:encode(I#knowledge_item.source_trace_ids),
-        <<"analyzer_id">>            => I#knowledge_item.analyzer_id,
-        <<"created_at">>             => I#knowledge_item.created_at,
-        <<"times_injected">>         => I#knowledge_item.times_injected,
-        <<"times_helped">>           => I#knowledge_item.times_helped,
-        <<"effectiveness_rate">>     => I#knowledge_item.effectiveness_rate,
-        <<"validation_improvement">> => null_or(I#knowledge_item.validation_improvement),
-        <<"validation_regressions">> => I#knowledge_item.validation_regressions
-    }.
-
-metadata_to_item(R) ->
-    Meta  = maps:get(<<"metadata">>, R, #{}),
-    Mem   = maps:get(<<"memory">>,   R, <<>>),
-    %% Extract content: everything before "\n\nApplies when:"
-    {Content, AppliesWhen} = split_memory_text(Mem),
-    #knowledge_item{
-        item_id              = maps:get(<<"item_id">>, Meta, learn_utils:new_id()),
-        fix_type             = safe_atom(maps:get(<<"fix_type">>,  Meta, <<"skill">>), skill),
-        content              = Content,
-        applies_when         = AppliesWhen,
-        status               = safe_atom(maps:get(<<"status">>,    Meta, <<"active">>), active),
-        priority             = safe_atom(maps:get(<<"priority">>,  Meta, <<"normal">>), normal),
-        tags                 = safe_list(maps:get(<<"tags">>,      Meta, <<"[]">>)),
-        source_trace_ids     = safe_list(maps:get(<<"source_trace_ids">>, Meta, <<"[]">>)),
-        analyzer_id          = maps:get(<<"analyzer_id">>,         Meta, <<>>),
-        created_at           = maps:get(<<"created_at">>,          Meta, 0),
-        times_injected       = maps:get(<<"times_injected">>,      Meta, 0),
-        times_helped         = maps:get(<<"times_helped">>,        Meta, 0),
-        effectiveness_rate   = maps:get(<<"effectiveness_rate">>,  Meta, 0.0),
-        validation_improvement = maps:get(<<"validation_improvement">>, Meta, undefined),
-        validation_regressions = maps:get(<<"validation_regressions">>,Meta, 0)
-    }.
-
-split_memory_text(Mem) ->
-    Marker = <<"\n\nApplies when: ">>,
-    case binary:split(Mem, Marker) of
-        [Content, AW] -> {Content, AW};
-        [All]         -> {All, <<>>}
     end.
 
 %% ===========================================================================
@@ -664,14 +504,3 @@ evict_old_traces() ->
         _ -> ok
     end.
 
-null_or(undefined) -> null;
-null_or(V)         -> V.
-
-safe_atom(B, Default) when is_binary(B) ->
-    try binary_to_existing_atom(B, utf8) catch _:_ -> Default end;
-safe_atom(_, Default) -> Default.
-
-safe_list(B) when is_binary(B) ->
-    try jiffy:decode(B, [return_maps]) catch _:_ -> [] end;
-safe_list(L) when is_list(L) -> L;
-safe_list(_) -> [].

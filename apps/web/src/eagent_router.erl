@@ -93,6 +93,7 @@ api() ->
      {"/api/eagents/:what/:id/:action",         eagent_monitor_handler,  []},
      {"/api/learning",                          learning_handler,        []},
      {"/api/learning/report",                   learning_handler,        report},
+     {"/api/learning/archive",                  learning_handler,        archive},
 
      %% webhooks: events pushed to a team's (or the operator's) endpoints
      {"/api/webhooks",                          webhooks_handler,        []},

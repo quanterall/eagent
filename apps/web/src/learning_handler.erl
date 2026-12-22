@@ -9,6 +9,9 @@
 %% ?scope=node: this node only.
 %% GET  /api/learning/report?window=7d|24h|30d&instance=
 %%                       → does eagent learn on real traffic (eagent_learning_report)
+%% GET  /api/learning/archive?instance=&outcome=&since=&until=&limit=
+%%                       → this node's archived runs, newest first (learn_archive);
+%%                         since/until in ms; with no parameter but ?stats=1, its size
 %%
 %% Only when agentlearn runs in this node (run.sh); 503 otherwise.
 %% No compile-time dependency on learn: the runner returns plain maps.
@@ -19,6 +22,27 @@
 -define(STATUS_MS, 15_000).
 -define(CYCLE_MS, 1_800_000).     %% a cycle validates candidates: minutes
 
+init(Req0, archive) ->
+    Req = case {cowboy_req:method(Req0), eagent_chat:learning()} of
+        {<<"GET">>, true} ->
+            Qs = cowboy_req:parse_qs(Req0),
+            case proplists:get_value(<<"stats">>, Qs) of
+                <<"1">> -> reply(200, learn_archive:stats(), Req0);
+                _ ->
+                    case archive_opts(Qs) of
+                        {ok, Opts} ->
+                            case learn_archive:list(Opts) of
+                                {ok, Runs} -> reply(200, #{runs => Runs, count => length(Runs)}, Req0);
+                                {error, no_archive} -> reply(404, #{error => <<"no archive on this node">>}, Req0)
+                            end;
+                        {error, Why} -> reply(400, #{error => Why}, Req0)
+                    end
+            end;
+        {<<"GET">>, false} ->
+            reply(503, #{error => <<"learn is not running in this node">>}, Req0);
+        _ -> reply(405, #{error => <<"method not allowed">>}, Req0)
+    end,
+    {ok, Req, archive};
 init(Req0, report) ->
     Req = case cowboy_req:method(Req0) of
         <<"GET">> ->
@@ -87,3 +111,21 @@ window(_) -> error.
 
 reply(Status, Body, Req) ->
     cowboy_req:reply(Status, #{<<"content-type">> => <<"application/json">>}, jsx:encode(Body), Req).
+
+%% The archive's query: instance and outcome as given; since, until and limit integers.
+archive_opts(Qs) ->
+    try
+        Opts = lists:foldl(fun({<<"instance">>, V}, A) when V =/= <<>> -> A#{instance => V};
+                              ({<<"outcome">>, V}, A) when V =:= <<"success">>; V =:= <<"partial">>;
+                                                          V =:= <<"failure">> -> A#{outcome => V};
+                              ({<<"outcome">>, _}, _) -> throw(<<"outcome: success, partial or failure">>);
+                              ({K, V}, A) when K =:= <<"since">>; K =:= <<"until">>; K =:= <<"limit">> ->
+                                  A#{binary_to_atom(K) => binary_to_integer(V)};
+                              (_, A) -> A
+                           end, #{}, Qs),
+        {ok, Opts}
+    catch
+        throw:Why -> {error, Why};
+        error:badarg -> {error, <<"since, until and limit are integers (ms for since and until)">>}
+    end.
+

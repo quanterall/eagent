@@ -12,11 +12,11 @@
 for_instance_test() ->
     General = item(<<"g">>, <<"general rule">>, []),
     Pump = item(<<"p">>, <<"pump rule">>, [<<"instance:pump-1">>, <<"other-tag">>]),
-    ?assert(learn_mem0_injector:for_instance(General, <<"pump-1">>)),
-    ?assert(learn_mem0_injector:for_instance(General, undefined)),
-    ?assert(learn_mem0_injector:for_instance(Pump, <<"pump-1">>)),
-    ?assertNot(learn_mem0_injector:for_instance(Pump, <<"person-ana">>)),
-    ?assertNot(learn_mem0_injector:for_instance(Pump, undefined)).
+    ?assert(learn_kstore_injector:for_instance(General, <<"pump-1">>)),
+    ?assert(learn_kstore_injector:for_instance(General, undefined)),
+    ?assert(learn_kstore_injector:for_instance(Pump, <<"pump-1">>)),
+    ?assertNot(learn_kstore_injector:for_instance(Pump, <<"person-ana">>)),
+    ?assertNot(learn_kstore_injector:for_instance(Pump, undefined)).
 
 local_store_test_() ->
     {setup, fun setup/0, fun cleanup/1,
@@ -33,20 +33,16 @@ setup() ->
     ok = filelib:ensure_dir(filename:join(Dir, "x")),
     os:putenv("AGENTLEARN_DATA_DIR", Dir),
     os:putenv("AGENTLEARN_KNOWLEDGE_BACKEND", "local"),
-    %% any call into mem0 fails the test: no expectations are set
-    meck:new(learn_mem0, [non_strict, no_link]),
-    {ok, Pid} = learn_mem0_store:start_link(), unlink(Pid),
+    {ok, Pid} = learn_kstore:start_link(), unlink(Pid),
     Dir.
 
 cleanup(Dir) ->
     catch gen_server:stop(learn_store),
-    ?assertEqual(0, meck:num_calls(learn_mem0, '_', '_')),
-    meck:unload(learn_mem0),
     [os:unsetenv(V) || V <- ["AGENTLEARN_DATA_DIR", "AGENTLEARN_KNOWLEDGE_BACKEND"]],
     file:del_dir_r(Dir).
 
 persists_without_mem0() ->
-    ?assertEqual(local, learn_mem0_store:knowledge_backend()),
+    ?assertEqual(local, learn_kstore:knowledge_backend()),
     ok = learn_store:store_knowledge(store(), item(<<"k1">>, <<"Close the bypass valve before restarting the pump.">>,
                                                         [<<"instance:pump-1">>])),
     ok = learn_store:store_knowledge(store(), item(<<"k2">>, <<"Ask the person which language they prefer.">>,
@@ -54,7 +50,7 @@ persists_without_mem0() ->
     ok = learn_store:store_knowledge(store(), item(<<"k3">>, <<"State the units of every pressure value.">>, [])),
     ok = learn_store:deprecate(store(), <<"k3">>, test),
     gen_server:stop(learn_store),
-    {ok, Pid} = learn_mem0_store:start_link(), unlink(Pid),
+    {ok, Pid} = learn_kstore:start_link(), unlink(Pid),
     ?assertMatch(#knowledge_item{content = <<"Close the bypass", _/binary>>},
                  learn_store:get_item(store(), <<"k1">>)),
     ?assertMatch(#knowledge_item{status = deprecated}, learn_store:get_item(store(), <<"k3">>)),
@@ -72,7 +68,7 @@ keyword_ranking() ->
 
 injector_filters_by_instance() ->
     Ids = fun(Env) ->
-        R = learn_mem0_injector:inject(<<"pump pressure restart valve language">>, store(), Env),
+        R = learn_kstore_injector:inject(<<"pump pressure restart valve language">>, store(), Env),
         lists:sort(R#injection_result.items_injected)
     end,
     ?assertEqual([<<"k1">>, <<"k4">>], Ids(#{profile => <<"pump-1">>})),

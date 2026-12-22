@@ -1,4 +1,4 @@
-// eagent instance page: one instance — ask it, its metrics, documents, commerce, follow-ups and notes,
+// eagent instance page: one instance — ask it, its metrics, documents, commerce, files, follow-ups and notes,
 // procedures, golden cases, history. The API calls are the public /api/v1 ones.
 (function () {
   "use strict";
@@ -236,6 +236,77 @@
     }, function () {});
   }
 
+  // -- files: shown only when the profile has `files` ------------------------------------
+  var F = null;
+  function fsize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B"; }
+  function filesPath() { var r = $("files-path").value.replace(/^\/+|\/+$/g, ""); return $("files-root").value + (r ? "/" + r : ""); }
+  function loadFiles() {
+    return api("GET", V + "/files").then(function (o) {
+      if (!o.files) return;
+      F = o; $("files-card").hidden = false;
+      var sel = $("files-root");
+      if (!sel.options.length) (o.roots || []).forEach(function (r) { sel.appendChild(el("option", { value: r.name, text: r.name })); });
+      archivesFiles(o);
+      return listFiles();
+    }, function () {});
+  }
+  function listFiles() {
+    var box = clear($("files-list"));
+    return api("GET", V + "/files/list?path=" + encodeURIComponent(filesPath()) + "&sort=" + $("files-sort").value).then(function (d) {
+      if (!d.entries.length) { note(box, "Empty."); return; }
+      box.appendChild(small(["Name", "Kind", "Size", "Modified"], d.entries.map(function (e) {
+        var name = e.type === "directory"
+          ? el("a", { href: "#", text: e.name + "/", onclick: function (ev) {
+              ev.preventDefault(); var p = $("files-path").value.replace(/\/+$/, ""); $("files-path").value = (p ? p + "/" : "") + e.name; listFiles(); } })
+          : el("span", { cls: "mono", text: e.name });
+        return el("tr", {}, [el("td", {}, [name]), el("td", { cls: "muted", text: e.kind }),
+                             el("td", { text: e.type === "regular" ? fsize(e.size) : "" }), el("td", { text: EA.fmtTime(e.mtime) })]);
+      }), "Empty."));
+      if (d.total > d.entries.length) box.appendChild(el("p", { cls: "muted", text: d.entries.length + " of " + d.total + " shown" }));
+    }, function (e) { note(box, e.message); });
+  }
+  function planFiles(apply) {
+    var out = clear($("files-plan-out")), body = { path: filesPath(), by: $("files-by").value };
+    return api("POST", V + "/files/" + (apply ? "organize" : "plan"), body).then(function (r) {
+      if (apply) {
+        $("files-apply").disabled = true;
+        note(out, r.moved + " moved" + (r.skipped.length ? ", " + r.skipped.length + " skipped" : "") + ".");
+        return listFiles();
+      }
+      if (!r.moves.length) { note(out, "Nothing to move."); $("files-apply").disabled = true; return; }
+      out.appendChild(small(["Moves", ""], r.moves.slice(0, 50).map(function (m) {
+        return el("tr", {}, [el("td", { cls: "mono", text: m.from }), el("td", { cls: "mono", text: "→ " + m.to })]);
+      }), ""));
+      if (r.moves.length > 50) out.appendChild(el("p", { cls: "muted", text: "and " + (r.moves.length - 50) + " more" }));
+      $("files-apply").disabled = false;
+    }, function (e) { note(out, e.message); });
+  }
+  function archivesFiles(o) {
+    var box = clear($("files-archives"));
+    var dests = o.destinations || [];
+    box.appendChild(el("h3", { text: "Archives (in " + o.archives_dir + ")" }));
+    box.appendChild(small(["Archive", "Size", "SHA-256", "Send"], (o.archives || []).map(function (a) {
+      var dsel = el("select", {}, dests.map(function (d) { return el("option", { value: d.name, title: d.target, text: d.name }); }));
+      var go = el("button", { text: "Send", onclick: function (ev) {
+        ev.target.disabled = true;
+        api("POST", V + "/files/send", { archive: a.name, destination: dsel.value }).then(function () { return loadFiles(); },
+          function (e) { ev.target.disabled = false; fail(e); });
+      } });
+      return el("tr", {}, [el("td", { cls: "mono", title: (a.sources || []).join(", "), text: a.name }), el("td", { text: fsize(a.size) }),
+        el("td", { cls: "mono", title: a.sha256, text: a.sha256.slice(0, 12) + "…" }),
+        el("td", {}, dests.length ? [el("div", { cls: "actions" }, [dsel, go])] : [el("span", { cls: "muted", text: "no destinations listed" })])]);
+    }), "No archives yet."));
+    if ((o.sends || []).length) {
+      box.appendChild(el("h3", { text: "Sends" }));
+      box.appendChild(small(["When", "Archive", "To", "State"], o.sends.slice(0, 10).map(function (x) {
+        return el("tr", {}, [el("td", { text: EA.fmtTime(x.at) }), el("td", { cls: "mono", text: x.archive }),
+          el("td", { text: x.destination }),
+          el("td", {}, [el("span", { cls: "pill " + (x.status === "sent" ? "ok" : x.status === "failed" ? "err" : "warn"), text: x.status }),
+                        x.error ? el("div", { cls: "muted", title: x.error, text: x.error.slice(0, 80) }) : null])]);
+      }), ""));
+    }
+  }
+
   // -- follow-ups, notes, messages ------------------------------------------------------
   function loadFollowups() {
     var box = $("followups");
@@ -384,6 +455,17 @@
     });
     $("doc-search").addEventListener("submit", function (e) { e.preventDefault(); var q = $("doc-q").value.trim(); if (q) searchDocs(q); });
     $("doc-upload").addEventListener("submit", function (e) { e.preventDefault(); var f = $("doc-file").files[0]; if (f) upload(f); });
+    $("files-open").addEventListener("click", function () { listFiles(); });
+    $("files-root").addEventListener("change", function () { $("files-path").value = ""; listFiles(); });
+    $("files-sort").addEventListener("change", function () { listFiles(); });
+    $("files-plan").addEventListener("click", function () { planFiles(false); });
+    $("files-apply").addEventListener("click", function () { planFiles(true); });
+    $("files-by").addEventListener("change", function () { $("files-apply").disabled = true; clear($("files-plan-out")); });
+    $("files-archive").addEventListener("click", function (ev) {
+      ev.target.disabled = true;
+      api("POST", V + "/files/archives", { paths: [filesPath()], format: $("files-format").value })
+        .then(function () { return loadFiles(); }, fail).then(function () { ev.target.disabled = false; });
+    });
     $("averato-new").addEventListener("submit", function (e) { e.preventDefault(); newAverato(); });
     $("averato-pair").addEventListener("submit", function (e) { e.preventDefault(); pairAverato(); });
     $("golden-run").addEventListener("click", function () {
@@ -393,7 +475,7 @@
     api("GET", V).then(function (o) {
       ok(); header(o);
       return Promise.all([loadMetrics(), loadDocs(), loadFollowups(), loadProcedures(), loadGolden(), loadHistory(),
-                          loadAverato(), loadCommerce()]);
+                          loadAverato(), loadCommerce(), loadFiles()]);
     }, function (e) { fail(e.status === 404 ? "No instance " + id + "." : e); });
     setInterval(function () { if (P) loadMetrics(); }, 30000);
   }

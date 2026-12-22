@@ -32,6 +32,24 @@ Each protocol module gives a sales desk what it needs, as `ese_sales:buy/2` take
     payment for all; each line its own order (`<checkout>-1`, `-2`, ...). A single line still goes through `buy/3`;
     a shop that exports `buy_lines/2` (as eSE's) runs several lines itself, with its admission and early sold-out.
 
+### A shop that is another system's
+
+`commerce_shop_http` is a shop reached over HTTP (`{commerce_shop_http, #{url, token}}`): an ERP or an online shop's
+back office whose catalog, prices, stock and orders stay its own. Below its base URL, with a Bearer token, JSON both
+ways, amounts as integers in the currency's smallest unit:
+
+| Request | Answer |
+|---|---|
+| `GET /catalog` | `{"products": [{"sku", "name", "price", "currency", "decimals", "available"}]}` |
+| `POST /quote {"sku", "qty"}` | `{"product", "name", "price", "total", "currency", "decimals", "available"}`; 404 unknown |
+| `POST /reserve {"order", "product", "qty", "price", "buyer"}` | the hold (`order`, `qty`, `price`, `total`, `currency`, `decimals`), all or none; 409 `sold_out`, `price_changed`, `unknown_product`, `in_progress` |
+| `POST /confirm {"order", "receipt"}` | the sale; 409 `no_hold` (released or expired meanwhile) |
+| `POST /release {"order"}` | `{}`: the goods back |
+| `POST /unknown {"order", "why"}` | optional: paid or not is not known; kept held for a person |
+
+The same order asked again gets the same answer: each order is reserved, confirmed or released once. An eAgent instance
+sells from such a shop with `commerce.sell.shop` (README, Selling and buying).
+
 ## For a buyer
 
 Each client keeps to its own limit before anything is signed (`max_amount`), and can ask a person or a policy first (`approve`):

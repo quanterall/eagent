@@ -44,14 +44,12 @@
 %% ── Your environment ─────────────────────────────────────────────────────
 -define(VLLM_URL, <<"http://localhost:8002/v1">>).
 -define(MODEL,    <<"qwen3.6-Coder-Next">>).
--define(MEM0_URL, <<"http://localhost:8080">>).
 
 run() -> run(#{}).
 
 run(Opts) ->
     VllmUrl = maps:get(vllm_url, Opts, ?VLLM_URL),
     Model   = maps:get(model,    Opts, ?MODEL),
-    Mem0Url = maps:get(mem0_url, Opts, ?MEM0_URL),
 
     io:format("~n~s~n", [sep()]),
     io:format("P2P MESSAGING SYSTEM — BUILD EXPERIMENT~n"),
@@ -67,7 +65,7 @@ run(Opts) ->
         model         = Model,
         vllm_base_url = VllmUrl,
         vllm_api_key  = <<"none">>,
-        injector_mod  = learn_mem0_injector,
+        injector_mod  = learn_kstore_injector,
         analyzer_mod  = learn_vllm_analyzer,
         signal_mod    = learn_vllm_judge
     }),
@@ -234,7 +232,6 @@ setup(VllmUrl, Model, Mem0Url) ->
     [application:ensure_all_started(A)
      || A <- [crypto, ssl, inets, hackney, jiffy, learn]],
 
-    learn_mem0_cfg:set(#{base_url => Mem0Url}),
     learn_llm_cfg:set(#{
         chat_url => VllmUrl,
         api_key  => <<"none">>,
@@ -242,7 +239,7 @@ setup(VllmUrl, Model, Mem0Url) ->
     }),
 
     case whereis(learn_store) of
-        undefined -> {ok, _} = learn_mem0_store:start_link();
+        undefined -> {ok, _} = learn_kstore:start_link();
         _         -> ok
     end,
     ok.

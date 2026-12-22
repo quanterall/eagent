@@ -75,10 +75,6 @@ live() ->
 
 setup_live() ->
     application:ensure_all_started(jiffy),
-    meck:new(learn_mem0, [non_strict, no_link]),
-    [meck:expect(learn_mem0, F, A, R) || {F, A, R} <- [{get_all, 0, {ok, []}}, {get_all, 1, {ok, []}},
-                                                         {add, 3, {ok, <<"id">>}}, {search, 2, {ok, []}},
-                                                         {search, 3, {ok, []}}, {delete, 1, ok}]],
     meck:new(fallback_signal, [non_strict, no_link]),
     meck:expect(fallback_signal, evaluate, 1, #outcome{status = success, score = 0.8,
                                                        signal_source = <<"fallback">>}),
@@ -88,7 +84,7 @@ setup_live() ->
     ok = filelib:ensure_dir(filename:join(Dir, "x")),
     os:putenv("AGENTS_PROFILES_DIR", Dir),
     Pids = [begin {ok, P} = F(), unlink(P), P end
-            || F <- [fun learn_mem0_store:start_link/0, fun device_metrics:start_link/0,
+            || F <- [fun learn_kstore:start_link/0, fun device_metrics:start_link/0,
                      fun() -> agent_tools:start_link(#{}) end, fun device_profiles:start_link/0]],
     {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"pump-9">>, <<"name">> => <<"Pump 9">>,
         <<"metrics">> => [#{<<"name">> => <<"pressure_bar">>, <<"min">> => 0, <<"max">> => 6},
@@ -97,7 +93,7 @@ setup_live() ->
 
 cleanup_live({Dir, Pids}) ->
     [catch gen_server:stop(P) || P <- lists:reverse(Pids)],
-    meck:unload([learn_mem0, fallback_signal]),
+    meck:unload([fallback_signal]),
     application:unset_env(learn, metrics_signal_fallback),
     os:unsetenv("AGENTS_PROFILES_DIR"),
     file:del_dir_r(Dir).

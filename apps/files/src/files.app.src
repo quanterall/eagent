@@ -1,0 +1,10 @@
+{application, files, [
+    {description, "An instance's local files: organized by rules, archived, sent over ssh (rsync, scp)"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    %% its modules (eagent_ext_files, eagent_files, files_handler) run under eAgent's own
+    %% supervisor and router (eagent_ext), started first; eAgent's core never calls into it
+    {applications, [kernel, stdlib, crypto]},
+    {licenses, ["Apache-2.0"]},
+    {env, []}
+]}.

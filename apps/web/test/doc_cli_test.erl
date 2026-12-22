@@ -11,7 +11,9 @@
 
 cli_test_() ->
     {setup, fun setup/0, fun cleanup/1,
-     fun(Dir) -> {inorder, [
+     %% each test runs eagent-doc (an escript) several times: on a loaded machine (CI's
+     %% runner shares its host) that passes eunit's 5 s default
+     fun(Dir) -> {inorder, [{D, {timeout, 60, F}} || {D, F} <- [
         {"new from a file, typed, list, show", fun new_list_show/0},
         {"search", fun search/0},
         {"section, replace, append, tag; versions, restore", fun edits/0},
@@ -20,7 +22,7 @@ cli_test_() ->
         {"upload a Word file, then a new version of it", fun() -> upload(Dir) end},
         {"-i: the instance's documentation domain", fun by_instance/0},
         {"errors: exit 1 with the API's message, 2 for usage", fun errors/0}
-     ]} end}.
+     ]]} end}.
 
 setup() ->
     Dir = filename:join(element(2, file:get_cwd()),

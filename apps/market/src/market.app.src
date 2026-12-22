@@ -1,6 +1,6 @@
 {application, market,
  [{description, "The AVER and AVERa market for eAgent instances (an extension of eAgent's core: eagent_ext_market)"},
-  {vsn, "0.7.0"},
+  {vsn, "0.8.0"},
   {registered, []},
   %% a library: its extension module and tools run under eAgent's own supervisor; its
   %% signatures go through the Averato network's key process

@@ -20,7 +20,8 @@ validate_test_() ->
         fun api_url_adds_http_request/0,
         fun invalid_inputs/0,
         fun prompt_mentions_everything/0,
-        fun instance_path_names_the_project/0
+        fun instance_path_names_the_project/0,
+        {"a fixed temperature for an exact answer", fun temperature/0}
     ]}.
 
 defaults() ->
@@ -278,3 +279,17 @@ shared_dependency_index_test() ->
                      S1, Ids),
     ?assertEqual(#{}, maps:get(dependents, S2)).
 
+%% An answer that must be exact (a card, a schema, a term) is asked for at a fixed
+%% temperature; without one the caller's creativity, and without that the model server's
+%% own default decides (L2's team leader wrote its cards at the server's 0.7 and mistyped
+%% terms, 20 December 2026).
+temperature() ->
+    {ok, P} = device_profiles:validate(maps:merge(?PUMP, #{<<"temperature">> => 0})),
+    ?assertEqual(0, maps:get(<<"temperature">>, P)),
+    {ok, _} = device_profiles:validate(maps:merge(?PUMP, #{<<"temperature">> => 1.5})),
+    ?assertMatch({error, {invalid, <<"temperature">>, _}},
+                 device_profiles:validate(maps:merge(?PUMP, #{<<"temperature">> => 2.5}))),
+    ?assertMatch({error, {invalid, <<"temperature">>, _}},
+                 device_profiles:validate(maps:merge(?PUMP, #{<<"temperature">> => <<"0">>}))),
+    ?assertMatch({error, {invalid, <<"temperature">>, _}},
+                 device_profiles:validate(maps:merge(?PUMP, #{<<"temperature">> => -0.1}))).

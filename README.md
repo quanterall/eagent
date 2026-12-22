@@ -499,6 +499,12 @@ outside it.
 }
 ```
 
+**Selling another system's goods** (an ERP, an online shop's back office): with `"sell": {"shop": {"url", "token_env"},
+"protocols", "pay_to"}` and no `catalog`, the instance sells from that shop (`commerce_shop_http`). Its catalog,
+prices and stock are the shop's. Each order is held there while it is paid, then confirmed or released, all or nothing
+and once per order. The instance still records each sale (overview, CSV, refunds of the money); price and stock changes,
+and restocking on a refund, are the shop's. The contract the shop serves is in `apps/commerce/README.md`.
+
 - **Selling:**
   - **Where buyers buy:** `/commerce/<instance>/x402`, `/mpp`, `/acp/...`, `/ucp/...`. These need no eAgent token: the payment is what is checked.
   - **Stock and sales** are kept per instance; each sale goes on its timeline.
@@ -546,6 +552,40 @@ outside it.
 - **Overview:** `GET /api/v1/instances/:id/commerce` returns what an instance sells (catalog, stock, last sales) and buys (last purchases).
   A payment whose answer was lost waits there (`unknown`) for a person:
   `POST /api/v1/instances/:id/commerce/{orders|purchases}/:id {"outcome": "paid" | "not_paid"}`.
+
+## Local files: organize, archive, send
+
+An instance can look after folders on its node (`apps/files`, an extension of the core: `eagent_ext_files`; a
+release without the app has none of it). It organizes them, makes archives, and sends the archives to other
+hosts. Its profile's `files` says where; only the operator sets it, so a team's token saving the profile keeps what
+is there:
+
+```json
+"files": {"roots": [{"name": "data", "path": "/srv/plant/data"}],
+          "archives": "data/archives",
+          "destinations": [{"name": "backup", "target": "backup@10.0.0.20:/srv/backups/", "method": "rsync"}],
+          "max_archive_mb": 2048}
+```
+
+- **Only inside its roots.** Every path is `<root>/<relative path>`. `..`, absolute paths and a symlink on the way
+  are refused, so a link can't lead out.
+- **Organizing:** a folder's files go into subfolders by kind (images, documents, logs, ...), by extension, by date
+  (`YYYY/MM`), or by rules (`{"match": {"kind" | "ext" | "glob"}, "to": "reports/{yyyy}"}`). The plan comes first.
+  Nothing is overwritten: a name already taken gets " (2)".
+- **Archives:** tar.gz or zip of files and folders, made in Erlang, with a size limit (counted before compressing).
+  Each archive's size and SHA-256 are kept. Symlinks inside are never followed.
+- **Sending** to listed destinations only, over ssh: `rsync`, or `scp`, run without a shell.
+  - ssh runs in batch mode and accepts known hosts only. The keys are the node user's own, never in a profile.
+  - In local-only mode, only hosts on this network.
+  - A send runs in the background; its result (sent, or the error) is kept.
+- **Who decides:** a person (the API, the dashboard, the terminal) acts at once. An instance plans and archives on
+  its own; organizing and every send wait for its owner (approval kind `files`).
+- **Tools:** `files_list`, `files_organize` (a plan; `apply: true` asks the owner), `files_archive`,
+  `files_archives`, `files_send`. A team's token can't give these to its instances.
+- **Interfaces:**
+  - the instance page's Files card: browse, organize with the plan shown first, archive, send;
+  - the API: `GET /api/v1/instances/:id/files[/list?path=&sort=]`, `POST .../files/{plan,organize,archives,send}`;
+  - the terminal: `/files` and `eagent-files` (an Erlang escript).
 
 ## State and backups
 

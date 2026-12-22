@@ -1,6 +1,6 @@
 %% learn_store.erl
 %%
-%% Facade over learn_mem0_store. The SQLite-backed learn_store was
+%% Facade over learn_kstore. The SQLite-backed learn_store was
 %% replaced by the mem0 store, but the engine, injectors, worker and eagents/
 %% bridges still call learn_store:*. Every function here delegates 1:1.
 
@@ -21,7 +21,7 @@
     raw_exec/3, raw_query/3
 ]).
 
--define(M, learn_mem0_store).
+-define(M, learn_kstore).
 
 start_link()                         -> ?M:start_link().
 start_link(Opts)                     -> ?M:start_link(Opts).

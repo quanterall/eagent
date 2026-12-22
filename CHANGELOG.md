@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.8.0 (2026-12-22)
+
+**A product chooses its model, and may run without one.** The Antodon team finished moving their security service
+onto eAgent's core: the model is now a product's choice (`models:endpoint/2`), model selection is an optional app
+(`model_select`), and an instance with no model answers from prepared explanations instead of failing. eAgent's own
+release has everything, as before. This release also takes their monitor contributions, adds local files as an
+extension, selling another system's goods over HTTP, and the learning store's repairs after a review of eAgent's
+memory.
+
+- **Selling another system's goods** (`commerce_shop_http`): a shop reached over HTTP (an ERP, an online shop's back
+  office), its catalog, prices, stock and orders its own: catalog, quote, reserve (all or none), confirm, release, each
+  once per order, with a Bearer token. An instance sells from it with `commerce.sell.shop` (`{url, token_env}`, no
+  `catalog`) over every protocol it sells over; it records each sale itself, and leaves price, stock and restocking to
+  the shop.
+- **An answer that must be exact can ask for it** (`temperature`, a profile setting and a request's own, 0 to 2):
+  work whose answer a program reads (a card, a schema, a term) asks for `0`. Left out, the caller's `creativity`
+  decides as before, and without a caller the model server's own default (0.7 for most) applied, which is how L2's
+  team leader came to mistype terms in its cards.
+- **Local files** (`apps/files`, an extension: `eagent_ext_files`; README, Local files): an instance's folders,
+  inside the roots its operator sets (profile `files`).
+  - **organized** by kind, extension, date or rules: planned first, nothing overwritten;
+  - **archived** as tar.gz or zip, with their size and SHA-256 kept;
+  - **sent** to listed destinations over ssh (`rsync` or `scp`, no shell, batch mode, known hosts only; in local-only
+    mode only this network's hosts).
+  - A person acts at once. An instance's organizing and sends wait for its owner (approval kind `files`).
+  - Tools `files_list`, `files_organize`, `files_archive`, `files_archives`, `files_send`.
+  - The instance page's Files card, `/api/v1/instances/:id/files`, `/files` and `eagent-files` at the terminal.
+- **Profile sections only the operator sets** (`eagent_ext`'s `operator_sections`): a client token's save keeps the
+  stored value, and a client's template may not carry one. `files` is the first.
+- **Model selection is an optional app** (`model_select`, the model-endpoint design's second step; from the Antodon
+  team): `llm_selector`, `model_selection_strategy`, `local_runtime_manager`, `local_model_registry`,
+  `hardware_detector`, `cost_tracker` and `realtime_pricing` moved out of `agents` and `models`, with their own
+  supervisor. The `eagent` release has it, as before; `eagent_core` doesn't (`ci/core_release.sh` checks the app and
+  its modules). Without it an instance's agent calls the configured endpoint (`VLLM_*`) or the product's policy, and
+  nothing tracks usage or costs. Settings keep their names (`agents` env).
+- **The model as a product's choice** (`models:endpoint/2`, from the Antodon team; `docs/design/model-endpoint.md`):
+  one question every model client asks: which endpoint, if any. A product sets `models` / `endpoint_policy`
+  (`{M, F}`, `M:F(Purpose, Context)` answering `{ok, #{base_url, api_key, model}}` or `{none, Why}`); then an
+  instance's agent, chat (`{error, {no_model, Why}}`: the template path), the model client (nothing is sent),
+  embeddings and learning all follow it, and the health check says whether a model is configured. Without a policy
+  `endpoint/2` answers `default` and every client chooses as before (model selection, `VLLM_*`).
+- **Seeded procedures** (`fast_path:seed/2`, from the Antodon team): a product ships procedures ready to use with its
+  templates, so routine requests are answered from them before any model has answered, and without one. A seed has a
+  stable `seed_id` and a `version`; it goes in committed (or waits for the owner where the owner approves
+  procedures), its steps only read. Seeding again installs a newer version and keeps the rest; what the owner decided
+  stays: a status the owner set survives an upgrade, and a seed the owner retired never comes back. A learned
+  duplicate merges into the seed. The learning-speed figures count only what was learned (`seeded` counts the rest).
+- **Without a model, a prepared explanation instead of an error** (the template path, `eagent_explain`; from the
+  Antodon team, whose service runs without a model by default). Where the pipeline would go to the model (a replay
+  that found something abnormal or failed a step, or a request nothing learned answers) and the model cannot be asked
+  (`{error, {no_model, Why}}` from the deep call), or its call fails and the product asks for it
+  (`template_on_model_failure`, default `false`: an error, as before), the run ends on the template path: a filled
+  explanation of what the replay read, what it means and what to check, never a guess. Templates come from the
+  procedure's `explanations`, then the profile's (a new profile section), then built-in defaults; the most specific
+  key wins (`abnormal:<metric>`, `abnormal`, `step_failed:<tool>`, `step_failed`, `escalated`, `no_procedure`).
+  The run reports `path => template` with the template's key, source and cause; a quota refusal stays an error. The
+  monitor takes a template answer as an alert's analysis (`analysis_source`: `deep` or `template`); the statistics
+  count template answers (`template`).
+- **Without a model, an alert's analysis names its metric** (from the Antodon team): when the monitor's analysis
+  comes back on the template path, the analysis is each abnormal metric's prepared explanation (its
+  `abnormal:<metric>` template first), not the analysis request's generic "no learned answer".
+- **The learning store, after a review of eAgent's memory** (20 December 2026, checked against the code):
+  - **a rule is promoted only once it's kept:** a knowledge write answers whether its snapshot was written; one
+    that wasn't is reported as `candidates_unsaved`, stays in memory, and the store tries again every minute
+    (`learn_kstore:status/1`);
+  - **the write protocol is proved in Lean** (`apps/learn/proofs/kstore_protocol.lean`, five theorems, checked valid
+    by lean-check). The store follows the model, transcribed in Erlang (`learn_kstore_protocol`); every event
+    sequence up to length 8 is tested against it;
+  - **the mem0 backend is removed:** it was unused, it needed a Python service, and it lost writes silently. The
+    store and its injector are now `learn_kstore` and `learn_kstore_injector`; their data is read as before;
+  - **searches filter inside the ranking:** `vecstore`'s `search/4` and `search_text/4` take a `filter`. A rule's
+    status, or another instance's rules, no longer take places among the results;
+  - **the episodic archive** (`learn_archive`, `GET /api/learning/archive`): every run with an outcome, successes
+    included, beyond the store's window of the latest 2,000, within a size cap.
+
 ## 0.7.0 (2026-12-20)
 
 **What a product built on eAgent's core asked for, after running on 0.6.0.** The Antodon team moved its security

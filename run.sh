@@ -123,7 +123,7 @@ exec erl -noshell -config "${CONFIG%.config}" "${PA[@]}" "${DIST[@]}" \
     +A 64 +K true \
     -eval '
         Apps = [jsx, thoas, cowboy, gun, emqtt,
-                models, vecstore, agents, stem, mqtt_bridge,
+                models, vecstore, agents, model_select, stem, mqtt_bridge,
                 sandbox, ncm, web, learn, tools, commerce],
         lists:foreach(fun(A) ->
             case application:ensure_all_started(A) of

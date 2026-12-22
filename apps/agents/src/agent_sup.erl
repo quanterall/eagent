@@ -144,27 +144,8 @@ init([]) ->
         #{id => eagent_metrics,
           start => {eagent_metrics, start_link, []},
           restart => permanent, shutdown => 5000,
-          type => worker, modules => [eagent_metrics]},
-
-        #{id => hardware_detector,
-          start => {hardware_detector, start_link, []},
-          restart => permanent, shutdown => 5000,
-          type => worker, modules => [hardware_detector]},
-
-        #{id => local_runtime_manager,
-          start => {local_runtime_manager, start_link, []},
-          restart => permanent, shutdown => 5000,
-          type => worker, modules => [local_runtime_manager]},
-
-        #{id => model_selection_strategy,
-          start => {model_selection_strategy, start_link, []},
-          restart => permanent, shutdown => 5000,
-          type => worker, modules => [model_selection_strategy]},
-
-        #{id => llm_selector,
-          start => {llm_selector, start_link, []},
-          restart => permanent, shutdown => 5000,
-          type => worker, modules => [llm_selector]}
+          type => worker, modules => [eagent_metrics]}
+        %% model selection and local runtimes: the optional model_select app
     ],
 
     %% the domains' processes (eagent_ext: the Averato network's, commerce's, ...): the core

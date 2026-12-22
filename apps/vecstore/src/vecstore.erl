@@ -22,7 +22,7 @@
 
 -export([start_link/1, create_store/1, stop_store/1, list_stores/0, dir/0,
          insert/4, delete/2, sync/1,
-         search/3, search/4, search_text/3,
+         search/3, search/4, search_text/3, search_text/4,
          get_all_vectors/1, get_stats/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
@@ -90,9 +90,10 @@ search(Name, Vector, K, Opts) when is_list(Vector), is_integer(K), K > 0 ->
         case dim(T) of
             D when D > 0, byte_size(Q) =/= 4 * D -> {error, {dimension_mismatch, D, byte_size(Q) div 4}};
             _ ->
+                F = filter(Opts),
                 case maps:get(text, Opts, undefined) of
-                    Text when is_binary(Text), Text =/= <<>> -> {ok, hybrid(T, Q, Text, K)};
-                    _ -> {ok, [{Id, M, 1 - S} || {S, Id, M} <- nearest(T, Q, K)]}
+                    Text when is_binary(Text), Text =/= <<>> -> {ok, hybrid(T, Q, Text, K, F)};
+                    _ -> {ok, [{Id, M, 1 - S} || {S, Id, M} <- nearest(T, Q, K, F)]}
                 end
         end
     end);
@@ -102,7 +103,18 @@ search(_, _, _, _) ->
 %% The K best matches for Query's words alone: [{Id, Meta, Bm25}], best first.
 -spec search_text(atom(), binary(), pos_integer()) -> {ok, [{binary(), map(), float()}]} | {error, term()}.
 search_text(Name, Query, K) ->
-    with_tables(Name, fun(T) -> {ok, [{Id, meta(T, Id), S} || {S, Id} <- keywords(T, Query, K)]} end).
+    search_text(Name, Query, K, #{}).
+
+%% Opts: filter => fun((Id, Meta) -> boolean()), as for search/4.
+-spec search_text(atom(), binary(), pos_integer(), map()) -> {ok, [{binary(), map(), float()}]} | {error, term()}.
+search_text(Name, Query, K, Opts) ->
+    F = filter(Opts),
+    with_tables(Name, fun(T) -> {ok, [{Id, meta(T, Id), S} || {S, Id} <- keywords(T, Query, K, F)]} end).
+
+%% Opts filter => fun((Id, Meta) -> boolean()): only the entries it admits are ranked, so the
+%% K returned are the K best of those (filtering after ranking would let the others take places).
+filter(#{filter := F}) when is_function(F, 2) -> F;
+filter(_) -> fun(_, _) -> true end.
 
 %% Every entry's metadata: {ok, #{Id => #{metadata => Meta}}}.
 -spec get_all_vectors(atom()) -> {ok, #{binary() => #{metadata := map()}}} | {error, term()}.
@@ -239,8 +251,13 @@ with_tables(Name, F) ->
     end.
 
 %% [{Similarity, Id, Meta}] of the K nearest, nearest first.
-nearest(T, Q, K) ->
-    Scan = fun(Part) -> ets:foldl(fun({Id, P, M, _, _}, Top) -> keep(K, {dot(Q, P), Id, M}, Top) end, [], Part) end,
+nearest(T, Q, K, F) ->
+    Scan = fun(Part) -> ets:foldl(fun({Id, P, M, _, _}, Top) ->
+                                      case F(Id, M) of
+                                          true -> keep(K, {dot(Q, P), Id, M}, Top);
+                                          false -> Top
+                                      end
+                                  end, [], Part) end,
     Tops = case count(T) >= ?PARALLEL_FROM of
         true -> pmap(Scan, parts(T));
         false -> [Scan(P) || P <- parts(T)]
@@ -265,7 +282,7 @@ dot(<<X:32/float-little, A/binary>>, <<Y:32/float-little, B/binary>>, S) -> dot(
 dot(_, _, S) -> S.
 
 %% [{Bm25, Id}] of the K best, best first.
-keywords(T, Query, K) ->
+keywords(T, Query, K, F) ->
     Df = maps:get(df, T), Post = maps:get(post, T),
     [{'$n', N, Total}] = ets:lookup(Df, '$n'),
     Avg = case N of 0 -> 0.0; _ -> Total / N end,
@@ -281,13 +298,14 @@ keywords(T, Query, K) ->
             [] -> Acc
         end
     end, #{}, Words),
-    lists:sublist(lists:sort(fun({A, _}, {B, _}) -> A >= B end, [{S, Id} || {Id, S} <- maps:to_list(Scores)]), K).
+    lists:sublist(lists:sort(fun({A, _}, {B, _}) -> A >= B end,
+                             [{S, Id} || {Id, S} <- maps:to_list(Scores), F(Id, meta(T, Id))]), K).
 
 %% Meaning and words ranked together: each list's rank r gives 1 / (60 + r).
-hybrid(T, Q, Text, K) ->
+hybrid(T, Q, Text, K, F) ->
     Deep = max(3 * K, 20),
-    ByMeaning = [Id || {_, Id, _} <- nearest(T, Q, Deep)],
-    ByWords = [Id || {_, Id} <- keywords(T, Text, Deep)],
+    ByMeaning = [Id || {_, Id, _} <- nearest(T, Q, Deep, F)],
+    ByWords = [Id || {_, Id} <- keywords(T, Text, Deep, F)],
     Fused = lists:foldl(fun({Rank, Id}, A) -> maps:update_with(Id, fun(S) -> S + rrf(Rank) end, rrf(Rank), A) end,
                         #{}, ranked(ByMeaning) ++ ranked(ByWords)),
     Best = lists:sublist(lists:sort(fun({_, A}, {_, B}) -> A >= B end, maps:to_list(Fused)), K),

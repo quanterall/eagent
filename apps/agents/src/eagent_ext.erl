@@ -2,7 +2,7 @@
 -include_lib("agents/include/agent_logging.hrl").
 -export([load/0, register/1, modules/0]).
 -export([tools/0, tool/1, approval_kind/1, profile_sections/0, routes/0, public_prefixes/0, client_paths/0,
-         children/0, event_handlers/0, notify_channel/1, public_tools/0, read_only_tools/0, sign_in/1, v1_paths/0]).
+         children/0, event_handlers/0, notify_channel/1, operator_sections/0, public_tools/0, read_only_tools/0, sign_in/1, v1_paths/0]).
 
 %% eAgent's extension points: what a domain brings to the core, so that the core names
 %% none of them. A domain (commerce, the market, the Averato network, a security
@@ -23,6 +23,9 @@
 %%   profile_sections [{Section :: binary(), {M, F}, Description :: binary()}]: a profile's
 %%                    section, valid when M:F(Value) is true (as the built-in sections);
 %%                    Description says what it takes, for the refusal
+%%   operator_sections [Section :: binary()]: profile sections only the operator sets: a
+%%                    client token's save keeps the stored value, and a client's template
+%%                    may not carry one (what reaches beyond its instances, e.g. the node's directories)
 %%   routes           [{Path, Handler, Opts}]: web routes, matched before the core's
 %%   public_prefixes  [binary()]: paths that need no token (the handler checks its own)
 %%   client_paths     [{[binary()], [Method :: binary()]}]: paths, as their first segments,
@@ -48,7 +51,7 @@
 -callback extension() -> map().
 
 -define(KEY, {?MODULE, registry}).
--define(DEFAULT, [eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_sandbox, eagent_ext_ncm]).
+-define(DEFAULT, [eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_sandbox, eagent_ext_ncm]).
 
 %% The listed extensions, read once (agent_sup, before its children).
 load() ->
@@ -97,6 +100,7 @@ approval_kind(Kind) ->
     end.
 
 profile_sections() -> part(profile_sections).
+operator_sections() -> part(operator_sections).
 routes() -> part(routes).
 public_prefixes() -> part(public_prefixes).
 client_paths() -> part(client_paths).

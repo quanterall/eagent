@@ -45,7 +45,7 @@ chat1(Id, Msg, Opts) ->
             learn_profile_runner:chat(Id, Msg, Opts);   %% adds learning => true
         false ->
             Thread = thread(Opts),
-            case eagent_pipeline:run(Id, Msg, Opts#{deep => fun(Q) -> ask_agent(Id, Q, Thread) end}) of
+            case eagent_pipeline:run(Id, Msg, Opts#{deep => fun(Q) -> deep(Id, Q, Thread) end}) of
                 {ok, Result} -> {ok, Result#{learning => false}};
                 Other -> Other
             end
@@ -61,6 +61,15 @@ learning() ->
 %% The deep path without learn: the instance's agent (the model).
 -spec ask_agent(binary(), binary()) -> {ok, binary(), [map()], undefined} | {error, term()}.
 ask_agent(Id, Msg) -> ask_agent(Id, Msg, <<"default">>).
+
+%% The deep path: the model, unless the product's policy says there is none
+%% (models:endpoint/2); then the pipeline answers on its template path and no
+%% agent is asked.
+deep(Id, Msg, Thread) ->
+    case models:endpoint(chat, #{instance => Id}) of
+        {none, Why} -> {error, {no_model, Why}};
+        _ -> ask_agent(Id, Msg, Thread)
+    end.
 
 -spec ask_agent(binary(), binary(), binary() | none) -> {ok, binary(), [map()], undefined} | {error, term()}.
 ask_agent(Id, Msg, Thread) ->

@@ -150,8 +150,12 @@ init(Req0, State) ->
 %% A domain's approval kind (eagent_ext): it expires as a write does; its module gets the
 %% whole approval when it exports approved/2; its {error, Text} is kept as the text.
 a_domains_kind() ->
+    %% from an empty registry: another extension registered earlier in the run
+    %% (a product's, with a kind of the same name) must not answer for it
+    application:set_env(agents, extensions, []),
+    ok = eagent_ext:load(),
     ok = eagent_ext:register(eagent_ext_test_ext),
-    try a_domains_kind1() after persistent_term:erase({eagent_ext, registry}) end.
+    try a_domains_kind1() after application:unset_env(agents, extensions), persistent_term:erase({eagent_ext, registry}) end.
 
 a_domains_kind1() ->
     {ok, #{id := Id, expires_at := Exp}} =

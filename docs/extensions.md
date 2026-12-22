@@ -49,11 +49,14 @@ Every key is optional.
 
 - **`eagent`:** everything, as before: the core, the three domains and the optional apps.
 - **`eagent_core`:** eAgent's core alone. No domain (commerce, the market, the Averato network) and none of the
-  optional apps (the code sandbox, NCM, the MQTT bridge). A product built on eAgent takes it and adds its own apps,
+  optional apps (the code sandbox, NCM, the MQTT bridge, model selection). A product built on eAgent takes it and adds its own apps,
   with their extensions listed in `agents`/`extensions`. `ci/core_release.sh` (part of `make ci`) builds and boots
   it, and checks that it carries none of them and makes none of their paths public.
 
-The MQTT bridge is optional without an extension: the core publishes to it only when it is running.
+The MQTT bridge is optional without an extension: the core publishes to it only when it is running. So is model
+selection (`model_select`: `llm_selector`, `model_selection_strategy`, the local runtimes, cost tracking): an
+instance's agent uses it only when it runs, else the configured endpoint (`VLLM_*`) or the product's model policy
+(`models:endpoint/2`, `docs/design/model-endpoint.md`).
 
 ## The built-in extensions
 

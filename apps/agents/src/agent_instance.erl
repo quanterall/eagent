@@ -33,7 +33,10 @@
     %% (undefined: the node's, max_tool_rounds/0), and a JSON schema the
     %% answer must follow (undefined: free text)
     max_tool_rounds :: pos_integer() | undefined,
-    output_schema :: map() | undefined
+    output_schema :: map() | undefined,
+    %% how much the model may vary its answer (undefined: the caller's creativity, else the
+    %% model server's own default); work whose answer must be exact asks for 0
+    temperature :: number() | undefined
 }).
 
 -define(MAX_THREADS, 50).
@@ -59,24 +62,20 @@ get_state(Pid) ->
 
 init(Config) ->
     process_flag(trap_exit, true),
-    %% model and runtime endpoint (model_selection_strategy: the local tier)
+    %% model and runtime endpoint: the product's policy (models:endpoint/2),
+    %% else eAgent's model selection (select_model/1)
     {SelectedModel, LocalEndpoint} =
-        case model_selection_strategy:select(#{
-                task      => maps:get(type, Config, ai),
-                prompt    => maps:get(system_prompt, Config, <<>>),
-                need_tools => maps:get(tools, Config, []) =/= []}) of
-            {ok, #{model := M, source := configured} = Sel} ->
-                %% local tier: an explicit model wins unless it is a cloud-only name
-                EP = maps:with([base_url, api_key], Sel),
-                EffModel = case maps:get(model, Config, undefined) of
-                    undefined -> M;
-                    Requested -> llm_selector:effective_model(Requested)
-                end,
-                {EffModel, EP};
-            {ok, #{model := M} = Sel} ->
-                {maps:get(model, Config, M), maps:with([base_url, api_key], Sel)};
-            _ ->
-                {maps:get(model, Config, <<"default">>), undefined}
+        case models:endpoint(chat, #{instance => maps:get(id, Config, undefined),
+                                     task => maps:get(type, Config, ai),
+                                     need_tools => maps:get(tools, Config, []) =/= []}) of
+            {ok, #{model := PM} = PEP} ->
+                %% a profile's own model name still wins
+                {maps:get(model, Config, PM), maps:with([base_url, api_key], PEP)};
+            {none, _} ->
+                %% the agent starts; each of its calls answers {error, {no_model, Why}}
+                {maps:get(model, Config, <<"none">>), undefined};
+            default ->
+                select_model(Config)
         end,
     State = #state{
         id = maps:get(id, Config, generate_id()),
@@ -90,8 +89,11 @@ init(Config) ->
         last_activity = erlang:timestamp(),
         local_endpoint = LocalEndpoint,
         max_tool_rounds = maps:get(max_tool_rounds, Config, undefined),
-        output_schema = maps:get(output_schema, Config, undefined)},
-    model_selection_strategy:register_model_usage(self(), SelectedModel),
+        output_schema = maps:get(output_schema, Config, undefined),
+        temperature = maps:get(temperature, Config, undefined)},
+    %% model selection's usage registry, where it runs (the optional model_select app)
+    _ = whereis(model_selection_strategy) =/= undefined andalso
+        model_selection_strategy:register_model_usage(self(), SelectedModel),
     %% who this agent acts for, for tools that check (tools_mcp, eagent_owners;
     %% profile agents are "profile-<instance>"); copied into tool-call processes
     put(eagent_agent_id, State#state.id),
@@ -155,7 +157,8 @@ chat_call(#{message := Message} = _Action, Thread, Work, TaskTools, State) ->
                            system_prompt = Prompt,
                            tools = Tools,
                            max_tool_rounds = Rounds,
-                           output_schema = maps:get(output_schema, Work, State#state.output_schema)},
+                           output_schema = maps:get(output_schema, Work, State#state.output_schema),
+                           temperature = maps:get(temperature, Work, State#state.temperature)},
     erase(tool_call_log),
     erase(chat_fallback),
     erase(formal_verdicts),
@@ -178,6 +181,7 @@ chat_call(#{message := Message} = _Action, Thread, Work, TaskTools, State) ->
             %% the profile's own settings again for the next request
             Kept = UpdatedState#state{max_tool_rounds = State#state.max_tool_rounds,
                                       output_schema = State#state.output_schema,
+                                      temperature = State#state.temperature,
                                       system_prompt = State#state.system_prompt,
                                       tools = State#state.tools},
             {reply, {ok, Response#{tool_calls => Calls, model_fallback => Fallback}},
@@ -186,10 +190,16 @@ chat_call(#{message := Message} = _Action, Thread, Work, TaskTools, State) ->
             %% the profile's own settings again, after a failed request too
             Restored = NewState#state{max_tool_rounds = State#state.max_tool_rounds,
                                       output_schema = State#state.output_schema,
+                                      temperature = State#state.temperature,
                                       system_prompt = State#state.system_prompt,
                                       tools = State#state.tools},
             {reply, {error, Reason}, keep_thread(Thread, update_metrics(Restored, failed_request))}
     end.
+
+%% This run's temperature: the profile's or the request's (device_profiles `temperature`),
+%% else the caller's creativity (apply_params), else none and the model server decides.
+temperature(#state{temperature = T}) when is_number(T) -> T;
+temperature(_) -> get(eagent_temperature).
 
 %% formal_check's verdicts in this request, in the agent's own process: an
 %% answer that claims a proof Lean never gave gets a note saying so. The model
@@ -261,7 +271,9 @@ process_chat(Message, State) ->
     
     case agent:ensure_api_client(chat) of
         ok ->
-            ChatOpts0 = case get(eagent_temperature) of
+            %% this run's temperature: the profile's or the request's first, then the
+            %% caller's creativity; neither, and the model server decides
+            ChatOpts0 = case temperature(State) of
                 T when is_number(T) -> #{tools => Tools, tool_choice => <<"auto">>, temperature => T};
                 _ -> #{tools => Tools, tool_choice => <<"auto">>}
             end,
@@ -1000,12 +1012,17 @@ inject_endpoint(Opts, undefined) -> Opts;
 inject_endpoint(Opts, EP) when is_map(EP) -> maps:merge(Opts, EP).
 
 %% Cost tracking helper
+%% cost tracking, where it runs (the optional model_select app)
 track_cost(State, Response) ->
-    Usage = maps:get(<<"usage">>, Response, #{}),
-    cost_tracker:track_usage(State#state.id, State#state.model, Usage, #{
-        agent_name => State#state.name,
-        api_type => chat
-    }).
+    case whereis(cost_tracker) of
+        undefined -> ok;
+        _ ->
+            Usage = maps:get(<<"usage">>, Response, #{}),
+            cost_tracker:track_usage(State#state.id, State#state.model, Usage, #{
+                agent_name => State#state.name,
+                api_type => chat
+            })
+    end.
 
 update_metrics(State, successful_request) ->
     Metrics = State#state.metrics,
@@ -1141,4 +1158,32 @@ clip(Bin) ->
     case byte_size(Head) < byte_size(Bin) of
         true -> <<Head/binary, "…"/utf8>>;
         false -> Head
+    end.
+
+%% eAgent's own choice, without a product policy: model selection (the local
+%% tier); an explicit model wins unless it is a cloud-only name.
+select_model(Config) ->
+    case whereis(model_selection_strategy) of
+        %% without model selection (the optional model_select app, not in
+        %% eagent_core): the configured endpoint (openai_chat: VLLM_*)
+        undefined -> {maps:get(model, Config, <<"default">>), undefined};
+        _ -> select_model1(Config)
+    end.
+
+select_model1(Config) ->
+    case model_selection_strategy:select(#{
+            task      => maps:get(type, Config, ai),
+            prompt    => maps:get(system_prompt, Config, <<>>),
+            need_tools => maps:get(tools, Config, []) =/= []}) of
+        {ok, #{model := M, source := configured} = Sel} ->
+            EP = maps:with([base_url, api_key], Sel),
+            EffModel = case maps:get(model, Config, undefined) of
+                undefined -> M;
+                Requested -> llm_selector:effective_model(Requested)
+            end,
+            {EffModel, EP};
+        {ok, #{model := M} = Sel} ->
+            {maps:get(model, Config, M), maps:with([base_url, api_key], Sel)};
+        _ ->
+            {maps:get(model, Config, <<"default">>), undefined}
     end.

@@ -457,9 +457,12 @@ routine_check(Id, Msg) ->
         {ok, #{path := fast, reply := Reply} = R} ->
             Base#{state => ok, detail => clip(Reply), procedure => maps:get(procedure, R, null),
                   run_id => maps:get(run_id, R, null)};
-        {ok, #{path := deep, reply := Reply, escalated := Why} = R} when Why =/= null ->
-            %% the replay found something abnormal: the model's answer is the analysis
-            Base#{state => abnormal, detail => Why, analysis => Reply, run_id => maps:get(run_id, R, null)};
+        {ok, #{path := Path, reply := Reply, escalated := Why} = R} when Why =/= null,
+                                                                      Path =:= deep orelse Path =:= template ->
+            %% the replay found something abnormal: the model's answer (or,
+            %% without a model, the prepared explanation) is the analysis
+            Base#{state => abnormal, detail => Why, analysis => Reply, analysis_source => Path,
+                  run_id => maps:get(run_id, R, null)};
         {ok, #{path := deep, reply := Reply}} ->
             Base#{state => ok, detail => clip(Reply)};
         Other ->
@@ -498,8 +501,19 @@ analyse(#{<<"id">> := Id} = P, AlertIds, Window) ->
             Msg = <<(analysis_request(P, Alerts, Window))/binary,
                     (catch_bin(fun() -> eagent_owners:context(P) end))/binary>>,
             Fields = case catch eagent_chat:chat(Id, Msg, #{mode => deep, requester => ?REQUESTER}) of
+                {ok, #{path := template} = R} ->
+                    %% no model to ask (or its call failed): each abnormal metric's
+                    %% prepared explanation, not the request's generic one
+                    Cause = case maps:get(template, R, #{}) of
+                        #{cause := model_failed} -> {model_failed, maps:get(model_error, R, null)};
+                        _ -> {no_model, <<"no model">>}
+                    end,
+                    #{analysis => prepared_analysis(P, Alerts, Cause), analysis_status => <<"done">>,
+                      analysis_source => template, run_id => maps:get(run_id, R, null)};
                 {ok, #{reply := Reply} = R} ->
-                    #{analysis => Reply, analysis_status => <<"done">>, run_id => maps:get(run_id, R, null)};
+                    %% the model's answer, or without one the prepared explanation (template)
+                    #{analysis => Reply, analysis_status => <<"done">>,
+                      analysis_source => maps:get(path, R, deep), run_id => maps:get(run_id, R, null)};
                 Other ->
                     logger:warning("[eagent_monitor] analysis of ~s failed: ~0p", [Id, Other]),
                     #{analysis_status => <<"failed">>}
@@ -507,6 +521,15 @@ analyse(#{<<"id">> := Id} = P, AlertIds, Window) ->
             [gen_server:cast(?MODULE, {analysis, AId, Fields}) || #{id := AId} <- Alerts],
             ok
     end.
+
+%% Without a model: the prepared explanation of each abnormal metric
+%% (eagent_explain, its abnormal:<metric> template first).
+prepared_analysis(P, Alerts, Cause) ->
+    Texts = [maps:get(reply, eagent_explain:explain(P, <<"monitoring: ", M/binary>>,
+                                                    {escalated, {abnormal, #{metric => M, value => V}}, undefined},
+                                                    #{cause => Cause}))
+             || #{metric := M, value := V} <- Alerts],
+    iolist_to_binary(lists:join(<<"\n\n">>, Texts)).
 
 analysis_request(P, Alerts, Window) ->
     Lines = [alert_line(A, Window) || A <- Alerts],
@@ -562,6 +585,7 @@ clear(Inst, Key) ->
 open_alert(Inst, R, Now) ->
     Id = <<"alert_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
     A0 = (maps:with([key, kind, metric, check, unit, min, max, value, window, detail, analysis, run_id,
+                     analysis_source,
                      %% a finding's: what it is, how bad, how sure, what shows it, and
                      %% the domain's own fields (data, kept as given)
                      title, description, severity_id, confidence, evidence, data], R))#{

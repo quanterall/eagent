@@ -135,30 +135,6 @@ llm_cfg_test_() ->
         end}
     ].
 
-%% ---------------------------------------------------------------------------
-%% learn_mem0_cfg
-%% ---------------------------------------------------------------------------
-
-mem0_cfg_test_() ->
-    [
-        {"set/1 stores mem0 endpoint config", fun() ->
-            learn_mem0_cfg:set(#{
-                base_url => <<"http://mem0test:8080">>,
-                user_id  => <<"testuser">>
-            }),
-            ?assertEqual(<<"http://mem0test:8080">>, learn_mem0_cfg:base_url()),
-            ?assertEqual(<<"testuser">>,             learn_mem0_cfg:user_id())
-        end},
-
-        {"get_all returns defaults when not set", fun() ->
-            %% Reset persistent term
-            catch persistent_term:erase(learn_mem0_cfg),
-            Cfg = learn_mem0_cfg:get_all(),
-            ?assert(is_map(Cfg)),
-            ?assert(maps:is_key(base_url, Cfg)),
-            ?assert(maps:is_key(user_id,  Cfg))
-        end}
-    ].
 
 %% ---------------------------------------------------------------------------
 %% learn_vllm_judge — parse_result logic (mock the LLM call)
@@ -198,7 +174,7 @@ records_test_() ->
     [
         {"engine_config has expected defaults", fun() ->
             Cfg = #engine_config{},
-            ?assertEqual(learn_mem0_injector, Cfg#engine_config.injector_mod),
+            ?assertEqual(learn_kstore_injector, Cfg#engine_config.injector_mod),
             ?assertEqual(learn_vllm_analyzer, Cfg#engine_config.analyzer_mod),
             ?assertEqual(learn_vllm_judge,    Cfg#engine_config.signal_mod),
             ?assertEqual(false, Cfg#engine_config.require_human_approval),
@@ -271,9 +247,9 @@ golden_validator_decide_test() ->
 injector_format_used_rule_test() ->
     Item = #knowledge_item{item_id = <<"abcdef12-0000">>, fix_type = checklist, content = <<"Check X.">>,
                            times_injected = 3, effectiveness_rate = 2 / 3},
-    Text = learn_mem0_injector:format_block([], [Item]),
+    Text = learn_kstore_injector:format_block([], [Item]),
     ?assertNotEqual(nomatch, binary:match(Text, <<"(eff: 67%)">>)),
-    ?assertNotEqual(nomatch, binary:match(learn_mem0_injector:format_block([], [Item#knowledge_item{effectiveness_rate = 1.0}]),
+    ?assertNotEqual(nomatch, binary:match(learn_kstore_injector:format_block([], [Item#knowledge_item{effectiveness_rate = 1.0}]),
                                           <<"(eff: 100%)">>)).
 
 %% two runs with a candidate: gained only if it passes in both, lost only if it fails in both

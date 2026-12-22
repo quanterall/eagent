@@ -21,7 +21,8 @@ store_test_() ->
         {"a .dets store is read once and kept as a snapshot", fun from_dets/0},
         {"an unreadable store is never started empty", fun unreadable/0},
         {"a store that doesn't exist", fun no_store/0},
-        {"stats and all entries", fun stats/0}]}.
+        {"stats and all entries", fun stats/0},
+        {"a filter ranks only what it admits", fun filtered/0}]}.
 
 setup() ->
     %% a new directory each time: unique_integer restarts with every VM, so an
@@ -191,3 +192,21 @@ stats() ->
     ?assertEqual({ok, #{<<"a">> => #{metadata => #{<<"text">> => <<"one two">>, <<"source">> => <<"doc">>}}}},
                  vecstore:get_all_vectors(s9)),
     ?assert(lists:member(s9, vecstore:list_stores())).
+
+%% Opts filter: only the entries it admits are ranked, so the K returned are the K best of
+%% those, by meaning, by words and both (eAgent's learned rules per instance, 20 December 2026).
+filtered() ->
+    {ok, _} = vecstore:create_store(s9),
+    [ok = vecstore:insert(s9, <<"a", (integer_to_binary(I))/binary>>, v([1, 0]),
+                          #{<<"owner">> => <<"a">>, <<"text">> => <<"pump pressure drift">>})
+     || I <- lists:seq(1, 10)],
+    ok = vecstore:insert(s9, <<"b1">>, v([0.6, 0.8]), #{<<"owner">> => <<"b">>, <<"text">> => <<"pump seals">>}),
+    OnlyB = #{filter => fun(_Id, M) -> maps:get(<<"owner">>, M, undefined) =:= <<"b">> end},
+    %% without the filter, a's ten fill every place
+    {ok, Top} = vecstore:search(s9, v([1, 0]), 3),
+    ?assertEqual([], [Id || {<<"b1">> = Id, _, _} <- Top]),
+    {ok, [{<<"b1">>, _, _}]} = vecstore:search(s9, v([1, 0]), 3, OnlyB),
+    {ok, [{<<"b1">>, _, _}]} = vecstore:search(s9, v([1, 0]), 3, OnlyB#{text => <<"pump pressure">>}),
+    {ok, [{<<"b1">>, _, _}]} = vecstore:search_text(s9, <<"pressure seals">>, 3, OnlyB),
+    ?assertEqual({ok, []}, vecstore:search_text(s9, <<"pump">>, 3, #{filter => fun(_, _) -> false end})).
+

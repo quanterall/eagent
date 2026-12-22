@@ -128,6 +128,20 @@ and `/approve <id>`.
 | `/commerce sales [n]` | Its last n sales: when, what, the total, the buyer. |
 | `/commerce purchases [n]` | Its last n purchases and their state; one awaiting approval shows the `/approve` to run. |
 
+## Files
+
+An instance's local folders, inside the roots its profile's `files` sets. `/files` runs **`eagent-files`**, in Erlang
+beside `eagent`. You act at once, as a person; an instance's own tools wait for its owner.
+
+| command | what it does |
+| --- | --- |
+| `/files` | Its roots, where archives go, its destinations, the last archives and sends. |
+| `/files ls <root/path> [size\|mtime\|type]` | A folder, sorted (by name unless asked). |
+| `/files plan <root/path> <by>` | What organizing would move: by `type`, `extension` or `date`. |
+| `/files organize <root/path> <by>` | The plan, then `proceed? [y/N]`; nothing is overwritten. |
+| `/files archive <root/path>... [--name N] [--zip]` | An archive (tar.gz unless `--zip`), its size and SHA-256. |
+| `/files send <archive> <destination>` | Sends it to a listed host over ssh, in the background; `/files` shows how it went. |
+
 ## Operations
 
 | command | what it does |

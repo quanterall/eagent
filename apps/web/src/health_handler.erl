@@ -19,7 +19,14 @@ handle(<<"GET">>, Req) ->
     OtpRelease     = list_to_binary(erlang:system_info(otp_release)),
     Uptime         = element(1, erlang:statistics(wall_clock)),  %% ms
 
-    Body = jsx:encode(#{
+    %% with a product's model policy (models:endpoint/2): whether it gives a
+    %% model now; never where (no token here)
+    Model = case catch models:policy() of
+        {_, _} -> #{<<"model">> => #{<<"configured">> =>
+                                         case catch models:endpoint(chat, #{}) of {ok, _} -> true; _ -> false end}};
+        _ -> #{}
+    end,
+    Body = jsx:encode(Model#{
         <<"status">>       => <<"ok">>,
         <<"node">>         => erlang:atom_to_binary(node(), utf8),
         <<"otp_release">>  => OtpRelease,

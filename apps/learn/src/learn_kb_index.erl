@@ -2,7 +2,7 @@
 %%
 %% Semantic index of learned rules (knowledge items) in the node's local
 %% vector store: the agents app's vector_knowledge_store (vecstore, local
-%% embeddings), domain "learn_knowledge". Used by learn_mem0_store
+%% embeddings), domain "learn_knowledge". Used by learn_kstore
 %% when the knowledge backend is `local`. Each entry is the item's text with
 %% its id and instance tags as metadata; what is current (status, content)
 %% always comes from the store, the index only ranks.
@@ -15,7 +15,7 @@
 
 -include("learn.hrl").
 
--export([available/0, index/1, search/2, reindex/1]).
+-export([available/0, index/1, search/2, search/3, reindex/1]).
 
 -define(DOMAIN, <<"learn_knowledge">>).
 -define(VKS, vector_knowledge_store).
@@ -39,10 +39,15 @@ index(#knowledge_item{item_id = Id, content = C, applies_when = AW, tags = Tags}
 %% Item ids, best match first.
 -spec search(binary(), pos_integer()) -> {ok, [binary()]} | {error, term()}.
 search(Query, Limit) ->
+    search(Query, Limit, #{}).
+
+%% Opts: filter => fun((DocId, Meta) -> boolean()), applied inside the ranking.
+-spec search(binary(), pos_integer(), map()) -> {ok, [binary()]} | {error, term()}.
+search(Query, Limit, Opts) ->
     case available() of
         false -> {error, unavailable};
         true ->
-            try ?VKS:search(?DOMAIN, Query, Limit) of
+            try ?VKS:search(?DOMAIN, Query, Limit, maps:with([filter], Opts)) of
                 {ok, Hits} -> {ok, [Id || {_Score, Id, _Meta} <- Hits]};
                 {error, _} = E -> E
             catch E:R -> {error, {E, R}}

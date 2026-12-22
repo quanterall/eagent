@@ -279,6 +279,9 @@
     candidates_generated    = 0 :: non_neg_integer(),
     candidates_validated    = 0 :: non_neg_integer(),
     candidates_promoted     = 0 :: non_neg_integer(),
+    %% validated, but the store could not write them yet (they stay in memory, and the
+    %% store tries again): not counted as promoted until kept
+    candidates_unsaved      = 0 :: non_neg_integer(),
     candidates_rejected     = 0 :: non_neg_integer(),
     knowledge_deprecated    = 0 :: non_neg_integer(),
     total_cost_usd          = 0.0 :: float(),
@@ -345,7 +348,7 @@
     analyzer_mod                = learn_vllm_analyzer :: module(),
     validator_mod               = learn_statistical_validator :: module(),
     signal_mod                  = learn_vllm_judge :: module(),
-    injector_mod                = learn_mem0_injector :: module(),
+    injector_mod                = learn_kstore_injector :: module(),
 
     %% ── Learning behaviour ───────────────────────────────────────────────
     require_human_approval      = false :: boolean(),

@@ -36,9 +36,6 @@ setup() ->
     application:ensure_all_started(jiffy),
     {ok, _} = application:ensure_all_started(inets),
     {ok, _} = application:ensure_all_started(cowboy),
-    meck:new(learn_mem0, [non_strict, no_link]),
-    [meck:expect(learn_mem0, F, A, R) || {F, A, R} <- [{get_all, 0, {ok, []}}, {get_all, 1, {ok, []}},
-        {add, 3, {ok, <<"id">>}}, {search, 2, {ok, []}}, {search, 3, {ok, []}}, {update, 2, ok}, {delete, 1, ok}]],
     ets:new(?LOG, [named_table, public, bag]),
     {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
                                  #{env => #{dispatch => cowboy_router:compile(
@@ -66,7 +63,6 @@ cleanup({Dir, Pids}) ->
     application:stop(learn),
     application:stop(models),
     cowboy:stop_listener(?L),
-    meck:unload(learn_mem0),
     ets:delete(?LOG),
     [os:unsetenv(V) || V <- ["AGENTS_PROFILES_DIR", "AGENTS_PROCEDURES_DIR", "VLLM_BASE_URL", "LLM_MODEL"]],
     [application:unset_env(learn, K) || K <- [metrics_settle_ms, profile_learn_threshold]],

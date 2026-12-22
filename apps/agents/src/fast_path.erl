@@ -61,6 +61,15 @@
 %% reading or a constant; else a routine listing. Without an embeddings
 %% endpoint, similar requests are matched by the words they share.
 %%
+%% Seeds. A component template ships procedures ready to use (seed/2): they
+%% go in as committed (or wait for the owner where the owner approves
+%% procedures), so routine triage works before any model has answered and
+%% without one. Each has a stable seed_id and a version: seeding again
+%% installs a newer version and keeps the rest. What the owner decided by
+%% hand stays: a seed the owner retired is never brought back, and a status
+%% the owner set survives an upgrade. In a group of duplicates the seed is
+%% the one kept (consolidate/1).
+%%
 %% Profile settings (all optional; device_profiles validates them):
 %%   fast_path            false turns it off for the instance (default true)
 %%   fast_path_threshold  similarity needed, 0..1 (default 0.92)
@@ -72,7 +81,7 @@
 
 -export([candidates/3, select/3, replay/2, note_use/1, observes_only/1,
          learn/5, set_status/2, trust/2, record_fast_run/2, outcome/1, threshold/1]).
--export([consolidate/1, consolidate_all/0, adopt/3, refresh_instance/1, read_only/1]).
+-export([consolidate/1, consolidate_all/0, adopt/3, seed/2, seed_proc_id/2, readings/1, refresh_instance/1, read_only/1]).
 -export([observations/4, reply_template/4, fill_template/2, lexical_score/2, excursion_seen/2]).   %% for tests
 -export([normalise/1, numbers/1, classify/1, render_step/3, maturity/3,
          template/1, signature/1, slots/2, fill/3, states_values/2, mentioned_metrics/2]).   %% pure, for tests
@@ -167,6 +176,12 @@ replay(#{<<"kind">> := <<"steps">>, <<"steps">> := Steps} = Proc, #{<<"id">> := 
     after
         case Prev of undefined -> erase(eagent_agent_id); _ -> put(eagent_agent_id, Prev) end
     end.
+
+%% What a replay read before it stopped: one line per step that answered
+%% (the template path shows it, eagent_explain).
+-spec readings([map()]) -> [binary()].
+readings(Steps) ->
+    [iolist_to_binary(render_step(T, A, decode(Raw))) || #{tool := T, args := A, result := {ok, Raw}} <- Steps].
 
 replay_steps([], P, Lines, Done0, Proc) ->
     Done = lists:reverse(Done0),
@@ -464,7 +479,8 @@ corrected([C | Rest]) -> [C | corrected(Rest)].
 set_status(Id, Status) when Status =:= <<"committed">>; Status =:= <<"retired">>;
                             Status =:= <<"progenitor">> ->
     procedure_store:update(Id, fun(P) ->
-        trusted_at(Status, P#{<<"status">> => Status, <<"reason">> => <<"set by hand">>, <<"updated_at">> => now_ms()})
+        trusted_at(Status, P#{<<"status">> => Status, <<"reason">> => <<"set by hand">>,
+                              <<"status_by">> => <<"owner">>, <<"updated_at">> => now_ms()})
     end);
 set_status(_Id, _Status) ->
     {error, {invalid, <<"status">>, <<"committed, retired or progenitor">>}}.
@@ -865,12 +881,145 @@ merge(Group) ->
         end),
     [begin ok = procedure_store:delete(Id), Id end || #{<<"id">> := Id} <- Others].
 
-%% most trusted first, then the oldest
+%% a seed first (seeding again would recreate it), then the most trusted,
+%% then the oldest
 rank(P) ->
     S = case maps:get(<<"status">>, P, <<>>) of
         <<"mature">> -> 4; <<"committed">> -> 3; <<"awaiting_approval">> -> 2; _ -> 1
     end,
-    {S, -maps:get(<<"created_at">>, P, 0)}.
+    {maps:is_key(<<"seed_id">>, P), S, -maps:get(<<"created_at">>, P, 0)}.
+
+%% -- seeds --------------------------------------------------------------------
+
+%% Install a template's shipped procedures for an instance. A seed:
+%%   seed_id       stable within its template, e.g. <<"ssh.brute_force">>
+%%   version       a positive integer; higher replaces lower
+%%   example       the request it answers (canonical text)
+%%   kind          steps (default, with steps: [#{tool, args}], read-only)
+%%                 or answer (with answer)
+%%   slots         optional; derived from example and steps when absent
+%%   explanations  optional: texts that explain an abnormal result, kept
+%%                 with the procedure (for a product that answers without a model)
+%%   status        committed (default) or progenitor
+%%   source        optional, e.g. <<"template:ssh@1">>
+-spec seed(binary(), [map()]) ->
+    {ok, #{seeded := [binary()], updated := [binary()], kept := [binary()], skipped := [{binary(), term()}]}}.
+seed(Inst, Seeds) when is_binary(Inst), is_list(Seeds) ->
+    R = lists:foldl(fun(Spec, Acc) -> seed_one(Inst, Spec, Acc) end,
+                    #{seeded => [], updated => [], kept => [], skipped => []}, Seeds),
+    _ = consolidate(Inst),
+    {ok, maps:map(fun(_, L) -> lists:reverse(L) end, R)}.
+
+%% The procedure id of a seed on an instance: the same every time.
+-spec seed_proc_id(binary(), binary()) -> binary().
+seed_proc_id(Inst, SeedId) ->
+    Hash = binary:encode_hex(crypto:hash(sha256, <<Inst/binary, "/", SeedId/binary>>), lowercase),
+    <<"seed_", (binary:part(Hash, 0, 16))/binary>>.
+
+seed_one(Inst, Spec, Acc) ->
+    SeedId = case Spec of #{<<"seed_id">> := Sid} when is_binary(Sid) -> Sid; _ -> <<"?">> end,
+    case seed_spec(Spec) of
+        {error, Why} ->
+            add(skipped, {SeedId, Why}, Acc);
+        {ok, Seed} ->
+            Id = seed_proc_id(Inst, SeedId),
+            case procedure_store:get(Id) of
+                not_found -> install_seed(Inst, Id, Seed, #{}), add(seeded, Id, Acc);
+                {ok, Old} -> upgrade_seed(Inst, Id, Old, Seed, Acc)
+            end
+    end.
+
+upgrade_seed(Inst, Id, Old, #{<<"seed_version">> := New} = S, Acc) ->
+    Owner = maps:get(<<"status_by">>, Old, null) =:= <<"owner">>,
+    case {New > maps:get(<<"seed_version">>, Old, 0), maps:get(<<"status">>, Old, <<>>), Owner} of
+        {false, _, _} ->
+            add(kept, Id, Acc);
+        {true, <<"retired">>, true} ->
+            add(skipped, {Id, retired_by_owner}, Acc);
+        {true, Status, true} ->
+            %% a status the owner set survives the upgrade
+            install_seed(Inst, Id, S, Old#{<<"keep_status">> => Status}),
+            add(updated, Id, Acc);
+        {true, _, false} ->
+            install_seed(Inst, Id, S, Old),
+            add(updated, Id, Acc)
+    end.
+
+%% Write the seed (a new version restarts its record: uses and fast runs
+%% judge this version), then make it trusted as the owner's policy says.
+install_seed(Inst, Id, S, Old) ->
+    Now = now_ms(),
+    #{<<"seed_id">> := SeedId, <<"seed_version">> := V, <<"example">> := Ex} = S,
+    Source = maps:get(<<"source">>, S, <<"seed">>),
+    P0 = (maps:without([<<"keep_status">>, <<"merged">>], Old))#{
+        <<"id">> => Id, <<"instance">> => Inst, <<"example">> => Ex, <<"norm">> => normalise(Ex),
+        <<"kind">> => maps:get(<<"kind">>, S), <<"steps">> => maps:get(<<"steps">>, S, []),
+        <<"slots">> => maps:get(<<"slots">>, S), <<"answer">> => maps:get(<<"answer">>, S, null),
+        <<"seed_id">> => SeedId, <<"seed_version">> => V, <<"source">> => Source,
+        <<"status">> => <<"progenitor">>, <<"reason">> => <<"shipped with ", Source/binary>>,
+        <<"source_traces">> => [], <<"fast_traces">> => [], <<"model_runs">> => 0, <<"uses">> => 0,
+        <<"created_at">> => maps:get(<<"created_at">>, Old, Now), <<"updated_at">> => Now},
+    P1 = case maps:find(<<"explanations">>, S) of
+        {ok, E} -> P0#{<<"explanations">> => E};
+        error -> maps:remove(<<"explanations">>, P0)
+    end,
+    ok = procedure_store:put_procedure(P1),
+    case {maps:get(<<"keep_status">>, Old, undefined), maps:get(<<"status">>, S)} of
+        {undefined, <<"committed">>} -> _ = trust(Id, <<"shipped with ", Source/binary>>);
+        {undefined, _} -> ok;
+        {Kept, _} -> _ = procedure_store:update(Id, fun(Q) -> Q#{<<"status">> => Kept} end)
+    end,
+    ok.
+
+seed_spec(#{<<"seed_id">> := SeedId, <<"version">> := V, <<"example">> := Ex} = Spec)
+  when is_binary(SeedId), is_integer(V), V >= 1, is_binary(Ex), Ex =/= <<>> ->
+    Valid = re:run(SeedId, <<"^[a-z0-9_.:-]{1,128}$">>, [{capture, none}]) =:= match,
+    Status = maps:get(<<"status">>, Spec, <<"committed">>),
+    Kind = maps:get(<<"kind">>, Spec, <<"steps">>),
+    Steps = maps:get(<<"steps">>, Spec, []),
+    Expl = maps:get(<<"explanations">>, Spec, #{}),
+    if
+        not Valid -> {error, invalid_seed_id};
+        Status =/= <<"committed">>, Status =/= <<"progenitor">> -> {error, invalid_status};
+        not is_map(Expl) -> {error, invalid_explanations};
+        Kind =:= <<"answer">> ->
+            case maps:get(<<"answer">>, Spec, undefined) of
+                A when is_binary(A), A =/= <<>> ->
+                    {ok, (base(Spec, Status, Kind))#{<<"answer">> => A, <<"slots">> => []}};
+                _ -> {error, answer_missing}
+            end;
+        Kind =:= <<"steps">> ->
+            case seed_steps(Steps) of
+                ok ->
+                    Slots = case maps:get(<<"slots">>, Spec, undefined) of
+                        undefined -> slots(Ex, Steps);
+                        L when is_list(L) -> L
+                    end,
+                    {ok, (base(Spec, Status, Kind))#{<<"steps">> => Steps, <<"slots">> => Slots}};
+                {error, _} = E -> E
+            end;
+        true -> {error, invalid_kind}
+    end;
+seed_spec(_) ->
+    {error, invalid_seed}.
+
+base(Spec, Status, Kind) ->
+    (maps:with([<<"seed_id">>, <<"example">>, <<"explanations">>, <<"source">>], Spec))#{
+        <<"seed_version">> => maps:get(<<"version">>, Spec), <<"status">> => Status, <<"kind">> => Kind}.
+
+%% Seeds only read: a step that would change the target needs the model and
+%% the owner, never a shipped procedure.
+seed_steps([]) -> {error, no_steps};
+seed_steps(Steps) when is_list(Steps) ->
+    Bad = [S || S <- Steps, not (is_map(S) andalso is_binary(maps:get(<<"tool">>, S, undefined))
+                                 andalso is_map(maps:get(<<"args">>, S, undefined)) andalso read_only(S))],
+    case Bad of
+        [] -> ok;
+        _ -> {error, {steps_not_read_only, [maps:get(<<"tool">>, S, null) || S <- Bad, is_map(S)]}}
+    end;
+seed_steps(_) -> {error, invalid_steps}.
+
+add(K, V, Acc) -> maps:update_with(K, fun(L) -> [V | L] end, Acc).
 
 %% -- Internal -----------------------------------------------------------------
 

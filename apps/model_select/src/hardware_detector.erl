@@ -9,7 +9,7 @@
 %%   RAM       - /proc/meminfo    sysctl (macOS)
 %%   CPU cores - /proc/cpuinfo    sysctl (macOS)    erlang:system_info
 -module(hardware_detector).
--include_lib("agents/include/local_runtime.hrl").
+-include("local_runtime.hrl").
 -behaviour(gen_server).
 
 -export([start_link/0, get_profile/0, refresh/0]).

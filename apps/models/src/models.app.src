@@ -6,9 +6,7 @@
         openai_clients_sup,
         openai_config,
         openai_rate_limiter,
-        openai_chat,
-        cost_tracker,
-        realtime_pricing
+        openai_chat
     ]},
     {mod,          {openai_app, []}},
     {applications, [

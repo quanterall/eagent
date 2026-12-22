@@ -61,6 +61,7 @@ monitor_test_() ->
      fun(_) -> [{timeout, 30, fun normal_opens_nothing/0},
                 {timeout, 30, fun abnormal_opens_alert_with_analysis/0},
                 {timeout, 30, fun normal_again_resolves/0},
+                {timeout, 60, fun template_analysis_per_metric/0},
                 fun invalid_monitor_settings/0,
                 {timeout, 30, fun open_index_and_saves/0},
                 fun findings_and_verdicts/0] end}.
@@ -144,6 +145,28 @@ normal_again_resolves() ->
     [R] = eagent_monitor:alerts(#{status => all}),
     ?assertMatch(#{status := <<"resolved">>, resolved_at := _}, R),
     #{<<"pump-m">> := #{results := [_, _]}} = eagent_monitor:status(all).
+
+%% The model cannot be asked and the product takes the template path
+%% (template_on_model_failure): the alert's analysis is the abnormal metric's
+%% prepared explanation, not the analysis request's generic one.
+template_analysis_per_metric() ->
+    application:set_env(agents, template_on_model_failure, true),
+    os:putenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1"),       %% nothing listens there
+    {ok, _} = device_profiles:start_agent(<<"pump-m">>, #{restart => true}),
+    try
+        {ok, _} = device_metrics:record(<<"pump-m">>, #{<<"pressure_bar">> => 7.9}, undefined),
+        {ok, _} = eagent_monitor:check_now(<<"pump-m">>),
+        [A] = eagent_monitor:alerts(#{instance => <<"pump-m">>}),
+        wait(fun() -> maps:get(analysis_status, alert(maps:get(id, A))) =/= <<"running">> end, 400),
+        #{analysis := Text, analysis_source := template} = alert(maps:get(id, A)),
+        ?assertMatch(<<"Pump M: pressure_bar is 7.9 bar, outside its normal range (0 to 6).", _/binary>>, Text)
+    after
+        application:unset_env(agents, template_on_model_failure),
+        os:putenv("VLLM_BASE_URL", "http://127.0.0.1:" ++ integer_to_list(ranch:get_port(?L)) ++ "/v1"),
+        {ok, _} = device_profiles:start_agent(<<"pump-m">>, #{restart => true}),
+        {ok, _} = device_metrics:record(<<"pump-m">>, #{<<"pressure_bar">> => 4.0}, undefined),
+        {ok, _} = eagent_monitor:check_now(<<"pump-m">>)
+    end.
 
 invalid_monitor_settings() ->
     Bad = fun(M) -> {error, {invalid, F, _}} = device_profiles:validate(maps:put(<<"monitor">>, M, ?PUMP)), F end,

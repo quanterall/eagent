@@ -14,7 +14,7 @@ eunit:
 
 ## learn's Common Test suites (mem0 mocked; no services needed)
 CT_ARGS = --dir apps/learn/test \
-	  --suite learn_mem0_store_SUITE,learn_engine_SUITE \
+	  --suite learn_kstore_SUITE,learn_engine_SUITE \
 	  --config apps/learn/test/ct.config
 ct:
 	rebar3 ct $(CT_ARGS)

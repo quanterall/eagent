@@ -9,7 +9,6 @@
 -export([run/0, run/1]).
 
 -define(VLLM_URL, <<"http://localhost:8000/v1">>).
--define(MEM0_URL, <<"http://localhost:8080">>).
 -define(MODEL,    <<"meta-llama/Llama-3.1-8B-Instruct">>).
 
 run() -> run(#{}).
@@ -22,7 +21,7 @@ run(Opts) ->
     {ok, Engine} = learn_engine:start_link(#engine_config{
         model         = ?MODEL,
         vllm_base_url = ?VLLM_URL,
-        injector_mod  = learn_mem0_injector,
+        injector_mod  = learn_kstore_injector,
         analyzer_mod  = learn_vllm_analyzer,
         signal_mod    = learn_vllm_judge
     }),
@@ -125,14 +124,13 @@ run(Opts) ->
 setup() ->
     [application:ensure_all_started(A)
      || A <- [crypto, ssl, inets, hackney, jiffy, learn]],
-    learn_mem0_cfg:set(#{base_url => ?MEM0_URL}),
     learn_llm_cfg:set(#{
         chat_url => ?VLLM_URL,
         api_key  => <<"none">>,
         model    => ?MODEL
     }),
     case whereis(learn_store) of
-        undefined -> learn_mem0_store:start_link();
+        undefined -> learn_kstore:start_link();
         _         -> ok
     end.
 

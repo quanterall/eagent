@@ -31,16 +31,8 @@ flow_test_() ->
 
 setup() ->
     application:ensure_all_started(jiffy),
-    meck:new(learn_mem0, [non_strict, no_link]),
-    meck:expect(learn_mem0, get_all, 0, {ok, []}),
-    meck:expect(learn_mem0, get_all, 1, {ok, []}),
-    meck:expect(learn_mem0, add,     3, {ok, <<"mock-id">>}),
-    meck:expect(learn_mem0, search,  2, {ok, []}),
-    meck:expect(learn_mem0, search,  3, {ok, []}),
-    meck:expect(learn_mem0, update,  2, ok),
-    meck:expect(learn_mem0, delete,  1, ok),
     ets:new(?SEEN, [named_table, public, bag]),
-    {ok, Store} = learn_mem0_store:start_link(), unlink(Store),
+    {ok, Store} = learn_kstore:start_link(), unlink(Store),
     learn_store:store_knowledge(Store, #knowledge_item{
         item_id = <<"k1">>, fix_type = checklist, content = <<"Check the pressure first.">>,
         applies_when = <<"pump questions">>, priority = pinned, status = active,
@@ -49,7 +41,7 @@ setup() ->
         name = deferred_test_engine, model = <<"m">>,
         vllm_base_url = <<"http://localhost:9999/v1">>, vllm_api_key = <<"none">>,
         signal_mod = ?MODULE, analyzer_mod = learn_stub_analyzer,
-        injector_mod = learn_mem0_injector, validator_mod = learn_human_validator,
+        injector_mod = learn_kstore_injector, validator_mod = learn_human_validator,
         tracer_mod = learn_generic_llm_tracer, injection_enabled = true}),
     unlink(Engine),
     #{store => Store, engine => Engine}.
@@ -57,8 +49,7 @@ setup() ->
 cleanup(#{store := Store, engine := Engine}) ->
     gen_server:stop(Engine),
     gen_server:stop(Store),
-    ets:delete(?SEEN),
-    meck:unload(learn_mem0).
+    ets:delete(?SEEN).
 
 %% Signal: remember what it was given, defer the verdict.
 evaluate(#trace{trace_id = Id, environment = Env}) ->

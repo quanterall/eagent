@@ -1,0 +1,206 @@
+#!/usr/bin/env escript
+%% -*- erlang -*-
+%%! +sbtu +A1
+%% eagent-files: an instance's local files, at the terminal
+%% (/api/v1/instances/:id/files). The prompt's /files runs it; it also runs on
+%% its own:
+%%
+%%   eagent-files [-i <instance>] [command]
+%%
+%% You act at once, as the API's person does; an instance's own files tools wait
+%% for its owner. Where files may be (roots) and where archives may go
+%% (destinations) is the operator's, in the profile's `files`.
+%% Configuration as the prompt's: EAGENT_URL, the token from EAGENT_TOKEN_FILE
+%% (default ~/.config/eagent/token), else EAGENT_TOKEN; ~/.config/eagent/cli.env;
+%% EAGENT_INSTANCE without -i. Erlang/OTP 27 only.
+-mode(compile).
+
+-define(USAGE, "eagent-files [-i <instance>] [command]
+
+  overview                      its roots, destinations, last archives and sends (the default)
+  ls <root/path> [size|mtime|type]   a folder, sorted (by name unless asked)
+  plan <root/path> <by>         what organizing would move; by: type, extension or date
+  organize <root/path> <by>     organize it now (the plan first, then: proceed? [y/N])
+  archive <root/path>... [--name N] [--zip]   an archive (tar.gz unless --zip)
+  send <archive> <destination>  send an archive to a listed host (in the background)").
+
+main(Args) ->
+    try run(Args) of
+        _ -> halt(0)
+    catch
+        throw:{usage, Msg} -> io:format(standard_error, "~ts~n~n~s~n", [Msg, ?USAGE]), halt(2);
+        throw:{fail, Msg} -> io:format(standard_error, "eagent-files: ~ts~n", [Msg]), halt(1)
+    end.
+
+run(Args0) ->
+    ok = io:setopts(standard_io, [{encoding, unicode}]),
+    ok = io:setopts(standard_error, [{encoding, unicode}]),
+    {ok, _} = application:ensure_all_started(inets),
+    {Inst, Args} = case Args0 of
+        ["-i", I | R] -> {I, R};
+        R -> {os:getenv("EAGENT_INSTANCE", ""), R}
+    end,
+    case Args of
+        ["help" | _] -> io:format("~s~n", [?USAGE]);
+        _ ->
+            Inst =/= "" orelse throw({usage, "which instance? -i <instance> (or EAGENT_INSTANCE)"}),
+            Cfg = settings(),
+            _ = case maps:get(url, Cfg) of "https" ++ _ -> application:ensure_all_started(ssl); _ -> ok end,
+            command(Args, "/instances/" ++ uri_string:quote(Inst) ++ "/files", Cfg)
+    end.
+
+command([], B, Cfg) -> command(["overview"], B, Cfg);
+command(["overview"], B, Cfg) ->
+    O = request(get, B, none, Cfg),
+    io:format("roots: ~ts   archives go to ~ts~n", [lists:join(", ", [maps:get(<<"name">>, R) || R <- maps:get(<<"roots">>, O, [])]),
+                                                     maps:get(<<"archives_dir">>, O, <<>>)]),
+    io:format("destinations:~n"),
+    case maps:get(<<"destinations">>, O, []) of
+        [] -> io:format("  (none listed)~n");
+        Ds -> [io:format("  ~ts  ~ts (~ts)~n", [pad(maps:get(<<"name">>, D), 12), maps:get(<<"target">>, D),
+                                                 maps:get(<<"method">>, D, <<"rsync">>)]) || D <- Ds]
+    end,
+    io:format("~narchives~n"), archives(lists:sublist(maps:get(<<"archives">>, O, []), 10)),
+    io:format("~nsends~n"), sends(lists:sublist(maps:get(<<"sends">>, O, []), 10));
+command(["ls", Path | Sort], B, Cfg) ->
+    S = case Sort of [X] when X =:= "size"; X =:= "mtime"; X =:= "type"; X =:= "name" -> X; [] -> "name";
+                     [X] -> throw({usage, "sort by name, size, mtime or type, not " ++ X}) end,
+    D = request(get, B ++ "/list?path=" ++ uri_string:quote(Path) ++ "&sort=" ++ S, none, Cfg),
+    [io:format("  ~ts ~10ts  ~ts  ~ts~n",
+               [when_(maps:get(<<"mtime">>, E)), case maps:get(<<"type">>, E) of <<"regular">> -> bytes(maps:get(<<"size">>, E)); _ -> "" end,
+                pad(maps:get(<<"kind">>, E), 10),
+                case maps:get(<<"type">>, E) of <<"directory">> -> [maps:get(<<"name">>, E), "/"]; _ -> maps:get(<<"name">>, E) end])
+     || E <- maps:get(<<"entries">>, D, [])],
+    io:format("~s~n", [dim(io_lib:format("~b entries", [maps:get(<<"total">>, D, 0)]))]);
+command(["plan", Path, By], B, Cfg) ->
+    show_plan(request(post, B ++ "/plan", by(Path, By), Cfg));
+command(["organize", Path, By], B, Cfg) ->
+    P = request(post, B ++ "/plan", by(Path, By), Cfg),
+    show_plan(P),
+    case maps:get(<<"moves">>, P, []) of
+        [] -> ok;
+        _ ->
+            case string:trim(io:get_line("proceed? [y/N] ")) of
+                Y when Y =:= "y"; Y =:= "Y"; Y =:= "yes" ->
+                    R = request(post, B ++ "/organize", by(Path, By), Cfg),
+                    io:format("~b moved~ts~n", [maps:get(<<"moved">>, R, 0),
+                                                case maps:get(<<"skipped">>, R, []) of
+                                                    [] -> "";
+                                                    Sk -> io_lib:format(", ~b skipped (moved or taken since)", [length(Sk)])
+                                                end]);
+                _ -> io:format("nothing moved~n")
+            end
+    end;
+command(["archive" | Rest], B, Cfg) ->
+    {Paths, Name, Fmt} = archive_args(Rest, [], undefined, <<"tar.gz">>),
+    Paths =/= [] orelse throw({usage, "archive what? one or more <root/path>"}),
+    Body = maps:filter(fun(_, V) -> V =/= undefined end,
+                       #{<<"paths">> => [list_to_binary(P) || P <- Paths], <<"name">> => Name, <<"format">> => Fmt}),
+    A = request(post, B ++ "/archives", Body, Cfg),
+    io:format("~ts  ~ts  sha256 ~ts~n", [maps:get(<<"path">>, A), bytes(maps:get(<<"size">>, A)), maps:get(<<"sha256">>, A)]);
+command(["send", Archive, Dest], B, Cfg) ->
+    S = request(post, B ++ "/send", #{<<"archive">> => list_to_binary(Archive), <<"destination">> => list_to_binary(Dest)}, Cfg),
+    io:format("sending ~ts to ~ts (~ts): see eagent-files overview~n",
+              [Archive, Dest, maps:get(<<"target">>, S, <<>>)]);
+command([C | _], _, _) -> throw({usage, "unknown command, or its arguments: " ++ C}).
+
+by(Path, By) when By =:= "type"; By =:= "extension"; By =:= "date" ->
+    #{<<"path">> => list_to_binary(Path), <<"by">> => list_to_binary(By)};
+by(_, By) -> throw({usage, "organize by type, extension or date, not " ++ By}).
+
+archive_args([], Ps, N, F) -> {lists:reverse(Ps), N, F};
+archive_args(["--name", N | R], Ps, _, F) -> archive_args(R, Ps, list_to_binary(N), F);
+archive_args(["--zip" | R], Ps, N, _) -> archive_args(R, Ps, N, <<"zip">>);
+archive_args([P | R], Ps, N, F) -> archive_args(R, [P | Ps], N, F).
+
+show_plan(P) ->
+    case maps:get(<<"moves">>, P, []) of
+        [] -> io:format("nothing to move (~b files)~n", [maps:get(<<"files">>, P, 0)]);
+        Ms ->
+            [io:format("  ~ts~n    -> ~ts~n", [maps:get(<<"from">>, M), maps:get(<<"to">>, M)]) || M <- Ms],
+            io:format("~s~n", [dim(io_lib:format("~b of ~b files move", [length(Ms), maps:get(<<"files">>, P, 0)]))])
+    end.
+
+archives([]) -> io:format("  (none)~n");
+archives(L) ->
+    [io:format("  ~ts  ~ts ~10ts  ~ts~n", [when_(maps:get(<<"at">>, A, null)), pad(maps:get(<<"name">>, A), 34),
+                                            bytes(maps:get(<<"size">>, A, 0)), dim(binary:part(maps:get(<<"sha256">>, A), 0, 12))])
+     || A <- L].
+
+sends([]) -> io:format("  (none)~n");
+sends(L) ->
+    [io:format("  ~ts  ~-8ts ~ts -> ~ts~ts~n", [when_(maps:get(<<"at">>, S, null)), maps:get(<<"status">>, S),
+                                                maps:get(<<"archive">>, S), maps:get(<<"destination">>, S),
+                                                case maps:get(<<"error">>, S, null) of null -> ""; E -> dim(["  ", clip(E, 80)]) end])
+     || S <- L].
+
+bytes(N) when N >= 1048576 -> io_lib:format("~.1f MB", [N / 1048576]);
+bytes(N) when N >= 1024 -> io_lib:format("~b KB", [N div 1024]);
+bytes(N) -> io_lib:format("~b B", [N]).
+
+%% -- the API (as eagent-doc) -----------------------------------------------------------
+
+settings() ->
+    Conf = filename:join(home(), ".config/eagent"),
+    Env = case file:read_file(filename:join(Conf, "cli.env")) of
+        {ok, B} -> maps:from_list([{string:trim(K), string:trim(V)}
+                                   || L <- string:lexemes(unicode:characters_to_list(B), "\n"),
+                                      string:prefix(string:trim(L), "#") =:= nomatch,
+                                      [K, V] <- [string:split(L, "=")]]);
+        _ -> #{}
+    end,
+    Get = fun(K, Default) ->
+              case os:getenv(K) of
+                  V when is_list(V), V =/= "" -> V;
+                  _ -> maps:get(K, Env, Default)
+              end
+          end,
+    TokenFile = expand(Get("EAGENT_TOKEN_FILE", filename:join(Conf, "token"))),
+    Token = case file:read_file(TokenFile) of
+        {ok, T} -> string:trim(binary_to_list(T));
+        _ -> Get("EAGENT_TOKEN", "")
+    end,
+    #{url => string:trim(Get("EAGENT_URL", "http://127.0.0.1:8080"), trailing, "/"), token => Token}.
+
+home() -> case os:getenv("HOME") of H when is_list(H) -> H; _ -> "." end.
+
+expand("~/" ++ P) -> filename:join(home(), P);
+expand(P) -> P.
+
+request(Method, Path, Body, #{url := Url, token := Token}) ->
+    Headers = [{"authorization", "Bearer " ++ Token} || Token =/= ""],
+    Req = case Body of
+        none -> {Url ++ "/api/v1" ++ Path, Headers};
+        _ -> {Url ++ "/api/v1" ++ Path, Headers, "application/json", json:encode(Body)}
+    end,
+    case httpc:request(Method, Req, [{timeout, 300_000}, {connect_timeout, 5000}], [{body_format, binary}]) of
+        {ok, {{_, S, _}, _, Resp}} when S >= 200, S < 300 -> json:decode(Resp);
+        {ok, {{_, S, _}, _, Resp}} ->
+            Msg = case catch json:decode(Resp) of #{<<"error">> := E} -> E; _ -> <<>> end,
+            throw({fail, io_lib:format("~ts (HTTP ~b)", [Msg, S])});
+        {error, Why} -> throw({fail, io_lib:format("cannot reach ~ts (~0p)", [Url, Why])})
+    end.
+
+%% -- helpers ------------------------------------------------------------------------------
+
+clip(null, _) -> "";
+clip(B, N) when is_binary(B) -> clip(unicode:characters_to_list(B), N);
+clip(S, N) ->
+    case string:length(S) > N of
+        true -> [string:slice(S, 0, N - 1), "…"];
+        false -> S
+    end.
+
+%% at least N wide, never cut: a sku is typed as it is shown
+pad(B, N) -> S = unicode:characters_to_list(B), [S, lists:duplicate(max(0, N - string:length(S)), $\s)].
+
+when_(null) -> "";
+when_(Ms) when is_integer(Ms) ->
+    {{Y, Mo, D}, {H, Mi, _}} = calendar:system_time_to_local_time(Ms, millisecond),
+    io_lib:format("~4..0b-~2..0b-~2..0b ~2..0b:~2..0b", [Y, Mo, D, H, Mi]).
+
+dim(S) ->
+    case os:getenv("NO_COLOR") =:= false andalso io:columns() =/= {error, enotsup} of
+        true -> ["\e[2m", S, "\e[0m"];
+        false -> S
+    end.

@@ -275,13 +275,22 @@ validate(Raw) when is_map(Raw) ->
               {<<"consults">>, fun(L) -> id_list(L, Id) end, <<"a list of other instances' ids (at most 50)">>},
               {<<"fast_path_threshold">>, fun(T) -> is_number(T) andalso T > 0 andalso T =< 1 end,
                <<"a number above 0, at most 1">>},
+              %% prepared explanations for the template path (eagent_explain)
+              {<<"explanations">>, fun explanations/1,
+               <<"an object of key: text, keys like \"abnormal\" or \"abnormal:<metric>\" "
+                 "(at most 100, texts at most 4000 characters)">>},
               %% Work, not only answers (a planner, a reviewer): more tool
               %% rounds, and an answer the server holds to a JSON schema.
               {<<"max_tool_rounds">>, fun(N) -> is_integer(N) andalso N >= 1 andalso N =< 30 end,
                <<"a whole number from 1 to 30">>},
               {<<"output_schema">>, fun(S) -> is_map(S) andalso maps:is_key(<<"type">>, S)
                                               andalso byte_size(jsx:encode(S)) =< 16384 end,
-               <<"a JSON schema (an object with a type), at most 16 KB">>}]
+               <<"a JSON schema (an object with a type), at most 16 KB">>},
+              %% How much the model may vary its answer. Work whose answer must be exact (a
+              %% card, a schema, a term) asks for 0; left out, the caller's creativity
+              %% decides, and without one the model server's own default.
+              {<<"temperature">>, fun(T) -> is_number(T) andalso T >= 0 andalso T =< 2 end,
+               <<"a number from 0 to 2">>}]
              %% the sections a domain's extension brings (eagent_ext: commerce's, ...)
              ++ [{Sec, fun(V) -> M:F(V) end, Desc} || {Sec, {M, F}, Desc} <- eagent_ext:profile_sections()]),
         P3a = case maps:get(<<"monitor">>, Raw, undefined) of
@@ -370,6 +379,15 @@ approval(A) when is_map(A) ->
                          <<"a whole number from 1 to 720">>));
 approval(_) ->
     throw({invalid, <<"approval">>, <<"must be an object">>}).
+
+%% Prepared explanations for the template path (eagent_explain): key => text.
+explanations(E) when is_map(E), map_size(E) =< 100 ->
+    lists:all(fun({K, V}) ->
+                  is_binary(K) andalso byte_size(K) =< 160 andalso
+                  re:run(K, <<"^[a-z_]+(:[A-Za-z0-9_.:-]{1,128})?$">>, [{capture, none}]) =:= match andalso
+                  is_binary(V) andalso V =/= <<>> andalso string:length(V) =< 4000
+              end, maps:to_list(E));
+explanations(_) -> false.
 
 monitor(M) when is_map(M) ->
     Int = fun(K, Lo, Hi) ->
@@ -720,7 +738,8 @@ launch(#{<<"id">> := Id, <<"name">> := Name, <<"tools">> := Tools0} = P, Rel) ->
         M         -> Config0#{model => M}
     end,
     Config = maps:merge(Config1, maps:from_list([{K, V} || {PK, K} <- [{<<"max_tool_rounds">>, max_tool_rounds},
-                                                                        {<<"output_schema">>, output_schema}],
+                                                                        {<<"output_schema">>, output_schema},
+                                                                        {<<"temperature">>, temperature}],
                                                            V <- [maps:get(PK, P, undefined)], V =/= undefined])),
     case agent_supervisor:start_agent(Config) of
         {ok, Pid} ->

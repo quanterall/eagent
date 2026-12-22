@@ -13,7 +13,7 @@
 %% Falls back to configured cloud model (from sys.config) when no local
 %% runtime is alive or no model fits the hardware.
 -module(model_selection_strategy).
--include_lib("agents/include/local_runtime.hrl").
+-include("local_runtime.hrl").
 -behaviour(gen_server).
 
 -include_lib("agents/include/agent_logging.hrl").

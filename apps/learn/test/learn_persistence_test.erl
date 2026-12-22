@@ -10,9 +10,6 @@ persist_test_() ->
 
 setup() ->
     application:ensure_all_started(jiffy),
-    meck:new(learn_mem0, [non_strict, no_link]),
-    [meck:expect(learn_mem0, F, A, R) || {F, A, R} <- [{get_all, 0, {ok, []}}, {get_all, 1, {ok, []}},
-        {add, 3, {ok, <<"id">>}}, {search, 2, {ok, []}}, {delete, 1, ok}]],
     Dir = filename:join(element(2, file:get_cwd()),
                         "_build/test/al_persist_" ++ integer_to_list(erlang:unique_integer([positive]))),
     Dir.
@@ -20,7 +17,6 @@ setup() ->
 cleanup(Dir) ->
     catch gen_server:stop(learn_store),
     os:unsetenv("AGENTLEARN_DATA_DIR"),
-    meck:unload(learn_mem0),
     file:del_dir_r(Dir).
 
 traces_and_evals_survive(Dir) ->
@@ -49,4 +45,4 @@ off_by_default() ->
     ?assertEqual(undefined, learn_store:get_trace(whereis(learn_store), <<"t2">>)).
 
 start() ->
-    {ok, P} = learn_mem0_store:start_link(), unlink(P), P.
+    {ok, P} = learn_kstore:start_link(), unlink(P), P.

@@ -198,11 +198,18 @@ code_change(_OldVsn, State, _Extra) ->
 
 %% Internal functions
 
-do_create_chat_completion(Model, Messages, Options, #state{api_key = ApiKey, base_url = BaseUrl}) ->
+%% the product's policy may say there is no model: nothing is sent
+do_create_chat_completion(Model, Messages, Options, State) ->
+    try do_create_chat_completion1(Model, Messages, Options, State)
+    catch throw:{no_model, Why} -> {error, {no_model, Why}}
+    end.
+
+do_create_chat_completion1(Model, Messages, Options, #state{api_key = ApiKey, base_url = BaseUrl}) ->
     ?LOG_DEBUG("[CHAT_API] Building request for model: ~p", [Model]),
     %% Per-request overrides let the model selector switch runtimes dynamically.
-    EffBaseUrl = maps:get(base_url, Options, BaseUrl),
-    EffApiKey  = maps:get(api_key,  Options, ApiKey),
+    %% the caller's endpoint (an agent passes its own), else the product's
+    %% policy (models:endpoint/2: none sends nothing), else this server's own
+    {EffBaseUrl, EffApiKey} = endpoint(Options, BaseUrl, ApiKey),
     Url = <<EffBaseUrl/binary, "/chat/completions">>,
     
     % Calculate message tokens estimate
@@ -355,10 +362,19 @@ do_create_chat_completion(Model, Messages, Options, #state{api_key = ApiKey, bas
     end.
 
 %% Streaming implementation
-do_create_streaming_completion(Model, Messages, Options, CallerPid, #state{api_key = ApiKey, base_url = BaseUrl}) ->
+do_create_streaming_completion(Model, Messages, Options, CallerPid, State) ->
+    try do_create_streaming_completion1(Model, Messages, Options, CallerPid, State)
+    catch throw:{no_model, Why} ->
+        %% told the way every stream error is
+        CallerPid ! {stream_error, {no_model, Why}},
+        {error, {no_model, Why}}
+    end.
+
+do_create_streaming_completion1(Model, Messages, Options, CallerPid, #state{api_key = ApiKey, base_url = BaseUrl}) ->
     ?LOG_DEBUG("[CHAT_STREAM]  Starting streaming request for ~p", [CallerPid]),
-    EffBaseUrl = maps:get(base_url, Options, BaseUrl),
-    EffApiKey  = maps:get(api_key,  Options, ApiKey),
+    %% the caller's endpoint (an agent passes its own), else the product's
+    %% policy (models:endpoint/2: none sends nothing), else this server's own
+    {EffBaseUrl, EffApiKey} = endpoint(Options, BaseUrl, ApiKey),
     Url = <<EffBaseUrl/binary, "/chat/completions">>,
     
     % Build request body with stream enabled
@@ -752,3 +768,11 @@ create_completion(Model, Messages) ->
 %% Stream chat (legacy name for streaming completion)
 stream_chat(Model, Messages, Options) ->
     create_streaming_completion(Model, Messages, Options).
+
+endpoint(Options, BaseUrl, ApiKey) ->
+    case {maps:get(base_url, Options, undefined), models:endpoint(chat, #{})} of
+        {U, _} when is_binary(U) -> {U, maps:get(api_key, Options, ApiKey)};
+        {_, {ok, #{base_url := PU, api_key := PK}}} -> {PU, PK};
+        {_, {none, Why}} -> throw({no_model, Why});
+        {_, default} -> {BaseUrl, maps:get(api_key, Options, ApiKey)}
+    end.

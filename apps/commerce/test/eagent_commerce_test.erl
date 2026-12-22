@@ -36,7 +36,8 @@ commerce_test_() ->
         {"finding a supplier: its catalog, a UCP merchant; added only with the owner's approval", fun discover/0},
         {"x402 upto: buy up to 5, the seller has 3, 3 bought and paid for", fun upto_buy/0},
         {"MPP session: an instance's shop sells a request at a time over a payment channel", fun() -> session_sell(Signer) end},
-        {"reordering: below its level it buys once, the owner approving; again only after the stock was back", fun() -> reorder(Signer) end}
+        {"reordering: below its level it buys once, the owner approving; again only after the stock was back", fun() -> reorder(Signer) end},
+        {"a shop elsewhere (an ERP): its catalog and stock, its holds; sold over x402 and ACP; sold out; its changes its own", fun() -> remote_shop(Signer) end}
      ]} end}.
 
 setup() ->
@@ -55,7 +56,8 @@ setup() ->
     ok = commerce_ledger:fund(?NET, ?USDC, Me, 1_000_000_000),
     Routes = [R || {P, _, _} = R <- eagent_router:routes(), lists:prefix("/commerce/", P) orelse lists:prefix("/api/profiles/:id/commerce", P)
                                                         orelse lists:prefix("/api/eagents/commerce", P)] ++
-             [{"/signer/[...]", commerce_test_http, fun(R) -> signer(Signer, R) end}],
+             [{"/signer/[...]", commerce_test_http, fun(R) -> signer(Signer, R) end},
+              {"/erp-shop/[...]", commerce_test_http, fun erp_shop/1}],
     {ok, _} = cowboy:start_clear(?L, #{socket_opts => [{ip, {127, 0, 0, 1}}, {port, 0}]},
                                  #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])},
                                    middlewares => [eagent_api_v1, cowboy_router, cowboy_handler]}),
@@ -548,3 +550,129 @@ reorder(Signer) ->
 wait_for(F) -> wait_for(F, 50).
 wait_for(F, 0) -> F();
 wait_for(F, N) -> case F() of [] -> timer:sleep(100), wait_for(F, N - 1); R -> R end.
+
+%% -- a shop elsewhere (commerce_shop_http's contract), as an ERP would serve it -------------
+
+%% stock and holds in ETS (erp_shop: {sku, Stock}; erp_shop_holds: {Order, Hold}; erp_shop_log: what it was asked)
+erp_shop_tables() ->
+    case ets:whereis(erp_shop) of
+        undefined ->
+            Self = self(),
+            spawn(fun() -> [ets:new(T, [named_table, public, set]) || T <- [erp_shop, erp_shop_holds, erp_shop_log]],
+                           Self ! ready, receive stop -> ok end end),
+            receive ready -> ok end;
+        _ -> ok
+    end.
+
+erp_shop(#{method := M, path := Path, headers := H, body := B}) ->
+    Op = lists:last(binary:split(Path, <<"/">>, [global])),
+    ets:insert(erp_shop_log, {erlang:unique_integer([monotonic]), Op, B}),
+    Price = #{<<"GADGET">> => 1250},
+    case maps:get(<<"authorization">>, H, <<>>) of
+        <<"Bearer erp-shop-token-0123456789">> ->
+            Req = case B of <<>> -> #{}; _ -> json:decode(B) end,
+            case {M, Op} of
+                {<<"GET">>, <<"catalog">>} ->
+                    {200, #{}, #{<<"products">> => [#{<<"sku">> => S, <<"name">> => <<"Gadget">>, <<"price">> => maps:get(S, Price),
+                                                     <<"currency">> => <<"USD">>, <<"decimals">> => 2, <<"available">> => N}
+                                                   || {S, N} <- ets:tab2list(erp_shop)]}};
+                {<<"POST">>, <<"quote">>} ->
+                    #{<<"sku">> := S, <<"qty">> := Q} = Req,
+                    case ets:lookup(erp_shop, S) of
+                        [{_, N}] -> {200, #{}, #{<<"product">> => S, <<"name">> => <<"Gadget">>, <<"price">> => maps:get(S, Price),
+                                                  <<"total">> => maps:get(S, Price) * Q, <<"currency">> => <<"USD">>,
+                                                  <<"decimals">> => 2, <<"available">> => N}};
+                        [] -> {404, #{}, #{<<"error">> => <<"unknown_product">>}}
+                    end;
+                {<<"POST">>, <<"reserve">>} ->
+                    #{<<"order">> := O, <<"product">> := S, <<"qty">> := Q} = Req,
+                    case {ets:lookup(erp_shop_holds, O), ets:lookup(erp_shop, S)} of
+                        {[{_, Hold}], _} -> {200, #{}, Hold};                                %% the same order: the same answer
+                        {[], [{_, N}]} when N >= Q ->
+                            ets:insert(erp_shop, {S, N - Q}),
+                            Hold = #{<<"order">> => O, <<"product">> => S, <<"qty">> => Q, <<"price">> => maps:get(S, Price),
+                                     <<"total">> => maps:get(S, Price) * Q, <<"currency">> => <<"USD">>, <<"decimals">> => 2},
+                            ets:insert(erp_shop_holds, {O, Hold#{<<"status">> => <<"held">>}}),
+                            {200, #{}, Hold};
+                        {[], [_]} -> {409, #{}, #{<<"error">> => <<"sold_out">>}};
+                        {[], []} -> {409, #{}, #{<<"error">> => <<"unknown_product">>}}
+                    end;
+                {<<"POST">>, <<"confirm">>} ->
+                    #{<<"order">> := O} = Req,
+                    case ets:lookup(erp_shop_holds, O) of
+                        [{_, Hold}] -> ets:insert(erp_shop_holds, {O, Hold#{<<"status">> => <<"sold">>,
+                                                                             <<"receipt">> => maps:get(<<"receipt">>, Req, null)}}),
+                                       {200, #{}, Hold#{<<"status">> => <<"sold">>}};
+                        [] -> {409, #{}, #{<<"error">> => <<"no_hold">>}}
+                    end;
+                {<<"POST">>, <<"release">>} ->
+                    #{<<"order">> := O} = Req,
+                    _ = case ets:lookup(erp_shop_holds, O) of
+                        [{_, #{<<"status">> := <<"held">>, <<"product">> := S, <<"qty">> := Q}}] ->
+                            ets:update_counter(erp_shop, S, Q), ets:delete(erp_shop_holds, O);
+                        _ -> ok
+                    end,
+                    {200, #{}, #{}};
+                _ -> {404, #{}, #{<<"error">> => <<"no such call">>}}
+            end;
+        _ -> {401, #{}, #{<<"error">> => <<"unauthorized">>}}
+    end.
+
+remote_shop(Signer) ->
+    erp_shop_tables(),
+    [ets:delete_all_objects(T) || T <- [erp_shop, erp_shop_holds, erp_shop_log]],
+    ets:insert(erp_shop, {<<"GADGET">>, 5}),
+    os:putenv("ERP_SHOP_TOKEN", "erp-shop-token-0123456789"),
+    Base = list_to_binary(url("")),
+    {ok, _} = device_profiles:put_profile(#{<<"id">> => <<"erp-seller">>, <<"name">> => <<"ERP seller">>,
+        <<"commerce">> => #{<<"sell">> => #{<<"shop">> => #{<<"url">> => <<Base/binary, "/erp-shop">>, <<"token_env">> => <<"ERP_SHOP_TOKEN">>},
+                                            <<"protocols">> => [<<"x402">>, <<"acp">>], <<"pay_to">> => ?PAY_TO}}}),
+    %% no catalog of its own beside a shop elsewhere
+    {error, _} = device_profiles:put_profile(#{<<"id">> => <<"bad-seller">>, <<"name">> => <<"Bad">>,
+        <<"commerce">> => #{<<"sell">> => #{<<"shop">> => #{<<"url">> => <<Base/binary, "/erp-shop">>},
+                                            <<"catalog">> => [#{<<"sku">> => <<"x">>, <<"price">> => 1}]}}}),
+    %% its catalog is the shop's
+    {ok, #{<<"products">> := [#{<<"sku">> := <<"GADGET">>, <<"price">> := 1250, <<"available">> := 5}]}} =
+        tool(<<"erp-seller">>, commerce_catalog, #{}),
+    {ok, #{<<"products">> := [#{<<"sku">> := <<"GADGET">>}]}} = eagent_commerce:public_catalog(<<"erp-seller">>),
+    %% the buyer lists the two ways to buy from it
+    {ok, #{<<"commerce">> := #{<<"buy">> := Buy} = C} = P} = device_profiles:get_profile(<<"pump-buyer">>),
+    New = [#{<<"name">> => <<"erp-", Pr/binary>>, <<"url">> => <<Base/binary, "/commerce/erp-seller/", Pr/binary>>, <<"protocol">> => Pr}
+           || Pr <- [<<"x402">>, <<"acp">>]],
+    {ok, _} = device_profiles:put_profile(P#{<<"commerce">> => C#{<<"buy">> => Buy#{<<"sellers">> => maps:get(<<"sellers">>, Buy) ++ New}}}),
+    Me = commerce_test_signer:account(Signer),
+    B0 = commerce_ledger:balance(?NET, ?USDC, Me),
+    %% over x402: the shop holds 2, the payment settles, the shop is told it is paid
+    {ok, W1} = tool(<<"pump-buyer">>, commerce_buy, #{<<"seller">> => <<"erp-x402">>, <<"sku">> => <<"GADGET">>, <<"qty">> => 2,
+                                                      <<"note">> => <<"two gadgets">>}),
+    {<<"executed">>, _} = approve(W1),
+    ?assertEqual(B0 - 25_000_000, commerce_ledger:balance(?NET, ?USDC, Me)),
+    [{_, 3}] = ets:lookup(erp_shop, <<"GADGET">>),
+    [#{<<"status">> := <<"sold">>, <<"receipt">> := #{<<"transaction">> := <<"0x", _/binary>>}}] =
+        [H || {_, H} <- ets:tab2list(erp_shop_holds)],
+    %% recorded here too (overview, CSV): the shop's sale
+    [#{shop := remote, qty := 2, total := 2500}] = eagent_commerce:sales(<<"erp-seller">>),
+    %% over ACP: the same shop
+    {ok, W2} = tool(<<"pump-buyer">>, commerce_buy, #{<<"seller">> => <<"erp-acp">>, <<"sku">> => <<"GADGET">>, <<"qty">> => 1,
+                                                      <<"note">> => <<"one more">>}),
+    {<<"executed">>, _} = approve(W2),
+    [{_, 2}] = ets:lookup(erp_shop, <<"GADGET">>),
+    2 = length(eagent_commerce:sales(<<"erp-seller">>)),
+    %% more than the shop has: refused by it, nothing charged
+    B1 = commerce_ledger:balance(?NET, ?USDC, Me),
+    {ok, W3} = tool(<<"pump-buyer">>, commerce_buy, #{<<"seller">> => <<"erp-x402">>, <<"sku">> => <<"GADGET">>, <<"qty">> => 3,
+                                                      <<"note">> => <<"too many">>}),
+    {<<"failed">>, _} = approve(W3),
+    ?assertEqual(B1, commerce_ledger:balance(?NET, ?USDC, Me)),
+    [{_, 2}] = ets:lookup(erp_shop, <<"GADGET">>),
+    %% its prices and stock are the shop's; so is taking goods back
+    {error, <<"commerce_sell: this instance sells from another system's shop", _/binary>>} =
+        tool(<<"erp-seller">>, commerce_sell, #{<<"sku">> => <<"GADGET">>, <<"price">> => 1}),
+    [#{order := Acp} | _] = [S || #{receipt := #{<<"charge">> := _}} = S <- eagent_commerce:sales(<<"erp-seller">>)],
+    {error, <<"restock: the goods are the shop's", _/binary>>} =
+        eagent_commerce:refund(<<"erp-seller">>, Acp, #{reason => <<"x">>, by => <<"t">>, restock => 1}),
+    {ok, #{refunded := 1250}} = eagent_commerce:refund(<<"erp-seller">>, Acp, #{reason => <<"returned">>, by => <<"t">>}),
+    %% without its token the shop answers nothing
+    os:putenv("ERP_SHOP_TOKEN", "wrong-token-000000000000"),
+    {error, _} = tool(<<"erp-seller">>, commerce_catalog, #{}),
+    os:unsetenv("ERP_SHOP_TOKEN").

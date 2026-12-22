@@ -7,7 +7,9 @@
 %%   2 adapt        how to handle it: fast path allowed?, similarity needed,
 %%                  fast writes allowed?, who asks
 %%   3 skill_match  a learned procedure that may run now (fast_path)
-%%   4 reason       skipped for a procedure; else the model (deep path)
+%%   4 reason       skipped for a procedure; else the model (deep path), or,
+%%                  when the model cannot be asked, a prepared explanation
+%%                  (template path, eagent_explain)
 %%   5 plan         the procedure's steps, or the tool calls the model chose
 %%   6 execute      replaying the steps, or the model's tool calls; a
 %%                  replay that fails or finds an abnormal value escalates
@@ -17,9 +19,13 @@
 %%   8 respond      the reply
 %%
 %% Routine requests therefore never reach the model; the model is for what
-%% needs thinking.
+%% needs thinking. Without a model (deep answers {error, {no_model, Why}}),
+%% the run ends on the template path: a filled explanation of what the
+%% replay read and what to check, never a guess. A failed model call does too
+%% where the product asks for it (agents app env template_on_model_failure,
+%% default false: an error, as before). A quota refusal stays an error.
 %%
-%%   {ok, #{reply := R, path := fast | deep}} =
+%%   {ok, #{reply := R, path := fast | deep | template}} =
 %%       eagent_pipeline:run(<<"pump-x200">>, <<"pressure now?">>, #{deep => DeepFun})
 %%
 %% Opts:
@@ -39,7 +45,9 @@
 %%
 %% Result: #{reply, path, procedure, escalated (why the fast path gave way),
 %% learned, run_id (the run's trace, for feedback), phase_trace,
-%% duration_ms, agent_id}; null where there is none.
+%% duration_ms, agent_id}; null where there is none. The template path adds
+%% template => #{key, source, cause} (cause: no_model | model_failed) and,
+%% after a failed model call, model_error.
 -module(eagent_pipeline).
 
 -export([run/3]).
@@ -95,7 +103,8 @@ fast(Ctx0, Start) ->
                    {ok, Reply, Steps} ->
                        {#{steps => step_summary(Steps)}, C#{reply => Reply}};
                    {escalate, Why, Steps} ->
-                       {#{steps => step_summary(Steps), escalate => fmt(Why)}, C#{escalated => Why}}
+                       {#{steps => step_summary(Steps), escalate => fmt(Why)},
+                        C#{escalated => Why, replay_steps => Steps}}
                end
            end),
     case Ctx3 of
@@ -128,11 +137,25 @@ deep(Ctx0, Start, Escalated) ->
                        logger:update_process_metadata(#{run_id => TraceId}),
                        {maps:merge(#{model => true, strategy => Strategy, trace_id => null_if_undefined(TraceId)}, Reread),
                         C#{reply => Reply, calls => Calls, trace_id => TraceId}};
+                   {{error, {no_model, NoModel}}, _} ->
+                       {#{model => false, no_model => NoModel}, C#{template => {no_model, NoModel}}};
+                   {{error, {quota_exceeded, _, _, _} = Reason}, _} ->
+                       {#{model => true, error => fmt(Reason)}, C#{error => Reason}};
                    {{error, Reason}, _} ->
-                       {#{model => true, error => fmt(Reason)}, C#{error => Reason}}
+                       %% a failed call: an error, as before, unless the product
+                       %% asks for the prepared explanation (template_on_model_failure)
+                       case application:get_env(agents, template_on_model_failure, false) of
+                           true ->
+                               {#{model => true, error => fmt(Reason), fallback => template},
+                                C#{template => {model_failed, Reason}}};
+                           false ->
+                               {#{model => true, error => fmt(Reason)}, C#{error => Reason}}
+                       end
                end
            end),
     case Ctx1 of
+        #{template := Cause} ->
+            template(Ctx1, Start, Escalated, Cause);
         #{error := Reason} ->
             record(Ctx1, Start, deep, Escalated, undefined, true),
             %% so STEM's tracker (and a notify pid) don't show it running forever
@@ -164,12 +187,33 @@ deep(Ctx0, Start, Escalated) ->
                    maps:get(learned, Ctx4, undefined))
     end.
 
+%% No model to ask (or its call failed): a prepared explanation instead
+%% (eagent_explain), with what the replay read, if it got that far.
+template(Ctx0, Start, Escalated, Cause) ->
+    #{message := Message, profile := P} = Ctx0,
+    Proc = maps:get(procedure, Ctx0, undefined),
+    Situation = case Escalated of
+        undefined -> no_procedure;
+        Why -> {escalated, Why, Proc}
+    end,
+    Readings = try fast_path:readings(maps:get(replay_steps, Ctx0, [])) catch _:_ -> [] end,
+    #{reply := Reply, key := Key, source := Source} =
+        eagent_explain:explain(P, Message, Situation, #{cause => Cause, readings => Readings}),
+    Ctx1 = phase(plan, Ctx0, fun(C) -> {#{source => template, key => Key, from => Source}, C} end),
+    Ctx2 = phase(learn, Ctx1, fun(C) -> {#{skipped => <<"template answer">>}, C} end),
+    Extra = #{template => #{key => Key, source => Source, cause => element(1, Cause)}},
+    Extra1 = case Cause of
+        {model_failed, R} -> Extra#{model_error => fmt(R)};
+        _ -> Extra
+    end,
+    finish(Ctx2#{reply => Reply, extra => Extra1}, Start, template, Escalated, undefined).
+
 finish(Ctx0, Start, Path, Escalated, Learned) ->
     Ctx = phase(respond, Ctx0, fun(C) -> {#{path => Path}, C} end),
     #{reply := Reply, trace := Trace, task_id := TaskId, agent_id := AgentId, opts := Opts} = Ctx,
     emit(Opts, AgentId, response, #{content => Reply, task_id => TaskId}),
     record(Ctx, Start, Path, Escalated, Learned, false),
-    {ok, #{reply => Reply, path => Path, agent_id => AgentId,
+    {ok, (maps:get(extra, Ctx, #{}))#{reply => Reply, path => Path, agent_id => AgentId,
            %% the run's trace (agentlearn): what feedback refers to
            run_id => null_if_undefined(maps:get(trace_id, Ctx, undefined)),
            %% the smaller model answered (the main one was busy), or null

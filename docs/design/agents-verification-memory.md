@@ -26,7 +26,7 @@ These four are architectural constraints, not preferences:
   pool of Lean REPL workers with Mathlib).
 - **Learning:** the `learn` app traces runs, judges outcomes and keeps procedures as candidate, active or rejected.
   eSE adds tested-in-simulation and canary stages.
-- **Memory:** the vector store (`vecstore`), the knowledge store (mem0-style, `learn_mem0_*`), an instance's own
+- **Memory:** the vector store (`vecstore`), the knowledge store (`learn_kstore`), an instance's own
   versioned documents (`eagent_docs`) and knowledge triples.
 
 ## 1. The general agent model

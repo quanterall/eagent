@@ -689,8 +689,12 @@ validate_and_promote(Candidate, EvalSet, StorePid, Cfg, AgentRunner, QuickWin, R
                     Rpt1 = promote_or_reject(true, Candidate,
                                              VldResult#validation_result.improvement,
                                              VldResult#validation_result.regression_count, StorePid, Rpt),
+                    Action = case Rpt1#learning_report.candidates_promoted > Rpt#learning_report.candidates_promoted of
+                                 true -> promoted;
+                                 false -> unsaved
+                             end,
                     Detail = #{fix_id     => Candidate#candidate_fix.fix_id,
-                               action     => promoted,
+                               action     => Action,
                                improvement=> VldResult#validation_result.improvement},
                     Rpt1#learning_report{details = Rpt1#learning_report.details ++ [Detail]};
                 false ->
@@ -716,11 +720,17 @@ promote_or_reject(true, Candidate, Improvement, Regressions, StorePid, Rpt) ->
     Item0 = candidate_to_item(Candidate, Improvement, Regressions),
     Item = Item0#knowledge_item{tags = lists:usort(Item0#knowledge_item.tags ++
                                        instance_tags(StorePid, Candidate#candidate_fix.source_trace_ids))},
-    learn_store:store_knowledge(StorePid, Item),
-    %% mem0 store persists and indexes automatically via store_knowledge/2
-    Rpt#learning_report{
-        candidates_validated = Rpt#learning_report.candidates_validated + 1,
-        candidates_promoted  = Rpt#learning_report.candidates_promoted  + 1};
+    %% promoted only once the store has kept it (the review of 20 December 2026: a write that
+    %% failed was counted as promoted)
+    Rpt1 = Rpt#learning_report{candidates_validated = Rpt#learning_report.candidates_validated + 1},
+    case learn_store:store_knowledge(StorePid, Item) of
+        ok ->
+            Rpt1#learning_report{candidates_promoted = Rpt#learning_report.candidates_promoted + 1};
+        Other ->
+            logger:warning("[learn] candidate ~s validated but not kept yet: ~p (in memory; the store tries again)",
+                           [Candidate#candidate_fix.fix_id, Other]),
+            Rpt1#learning_report{candidates_unsaved = Rpt#learning_report.candidates_unsaved + 1}
+    end;
 promote_or_reject(false, _Candidate, _Imp, _Reg, _StorePid, Rpt) ->
     Rpt#learning_report{
         candidates_validated = Rpt#learning_report.candidates_validated + 1,

@@ -111,7 +111,8 @@ handle(<<"PUT">>, Id, undefined, Req0) ->
                     Client = nova_auth:client(Req1),
                     %% a client's API base URL it may not call yet: the rest is
                     %% saved, the URL waits for the operator (eagent_client_urls)
-                    {Map, Proposed} = proposed_url(Client, Map0),
+                    {Map1, Proposed} = proposed_url(Client, Map0),
+                    Map = operator_fields(Client, Id, Map1),
                     case client_profile_check(Client, Map) of
                         {error, Field, Why} ->
                             reply(403, #{error => <<"not allowed for this client">>, field => Field,
@@ -565,14 +566,20 @@ client_check(#{name := Name, prefix := Pre} = C, #{<<"id">> := Id} = P) ->
     case prefixed(Id, Pre) of
         false -> {error, <<"id">>, <<"an id starting with ", Pre/binary>>};
         true ->
-            case maps:get(<<"api_base_url">>, P, undefined) of
-                U when is_binary(U) ->
-                    case eagent_client_urls:allowed(Name, U) of
-                        true -> client_profile_check(C, P);
-                        false -> {error, <<"api_base_url">>, <<"a URL your team may call (propose it with a profile PUT)">>}
-                    end;
-                _ -> client_profile_check(C, P)
+            case [K || K <- eagent_ext:operator_sections(), maps:is_key(K, P)] of
+                [K | _] -> {error, K, <<"set up by the operator">>};
+                [] -> client_check1(C, Name, P)
             end
+    end.
+
+client_check1(C, Name, P) ->
+    case maps:get(<<"api_base_url">>, P, undefined) of
+        U when is_binary(U) ->
+            case eagent_client_urls:allowed(Name, U) of
+                true -> client_profile_check(C, P);
+                false -> {error, <<"api_base_url">>, <<"a URL your team may call (propose it with a profile PUT)">>}
+            end;
+        _ -> client_profile_check(C, P)
     end.
 
 %% {Map without api_base_url, Url} when a client sets one it may not call
@@ -584,6 +591,18 @@ proposed_url(#{name := Name}, #{<<"api_base_url">> := U} = Map) when is_binary(U
     end;
 proposed_url(_, Map) ->
     {Map, undefined}.
+
+%% What only the operator sets (eagent_ext's operator_sections): a client's save keeps
+%% the stored value, whatever it sends.
+operator_fields(undefined, _Id, Map) -> Map;
+operator_fields(_Client, Id, Map) ->
+    Stored = case catch device_profiles:get_profile(Id) of {ok, P} -> P; _ -> #{} end,
+    lists:foldl(fun(K, M) ->
+                    case maps:find(K, Stored) of
+                        {ok, V} -> M#{K => V};
+                        error -> maps:remove(K, M)
+                    end
+                end, Map, eagent_ext:operator_sections()).
 
 prefixed(Id, Pre) ->
     byte_size(Id) > byte_size(Pre) andalso binary:part(Id, 0, byte_size(Pre)) =:= Pre.
@@ -624,6 +643,11 @@ work_opts(In) ->
             N when is_integer(N), N >= 1, N =< 30 -> #{max_tool_rounds => N};
             _ -> #{}
         end,
+    %% an answer that must be exact asks for temperature 0 (device_profiles)
+    Temp = case maps:get(<<"temperature">>, In, undefined) of
+               Tv when is_number(Tv), Tv >= 0, Tv =< 2 -> #{temperature => Tv};
+               _ -> #{}
+           end,
     S = case maps:get(<<"output_schema">>, In, undefined) of
             Sc when is_map(Sc) -> case maps:is_key(<<"type">>, Sc) andalso byte_size(jsx:encode(Sc)) =< 16384 of
                                       true -> #{output_schema => Sc};
@@ -638,4 +662,4 @@ work_opts(In) ->
                 #{task_tools => {TName, maps:filter(fun(_, V) -> is_binary(V) end, TParams)}};
             _ -> #{}
         end,
-    {ok, maps:merge(maps:merge(R, S), T)}.
+    {ok, maps:merge(maps:merge(maps:merge(R, S), T), Temp)}.

@@ -1,4 +1,4 @@
-%% learn_engine_SUITE.erl — Engine tests with mocked mem0 and stub LLM
+%% learn_engine_SUITE.erl — Engine tests with the local store and a stub LLM
 %%
 %% Run: rebar3 ct --suite learn_engine_SUITE
 
@@ -65,17 +65,10 @@ groups() ->
 init_per_suite(Config) ->
     application:ensure_all_started(jiffy),
 
-    %% Mock mem0 — no real server needed
-    meck:new(learn_mem0, [non_strict, no_link]),
-    meck:expect(learn_mem0, get_all, 0, {ok, []}),
-    meck:expect(learn_mem0, get_all, 1, {ok, []}),
-    meck:expect(learn_mem0, add,     3, {ok, <<"mock-id">>}),
-    meck:expect(learn_mem0, search,  2, {ok, []}),
-    meck:expect(learn_mem0, search,  3, {ok, []}),
-    meck:expect(learn_mem0, delete,  1, ok),
+    %% the local store, in memory
 
-    %% Start mem0 store with a unique name to avoid conflicts
-    {ok, Store} = learn_mem0_store:start_link(),
+    %% Start the store with a unique name to avoid conflicts
+    {ok, Store} = learn_kstore:start_link(),
     unlink(Store),
 
     %% Start engine with stub signal and analyzer (no real LLM calls)
@@ -86,7 +79,7 @@ init_per_suite(Config) ->
         vllm_api_key = <<"none">>,
         signal_mod   = learn_stub_signal,
         analyzer_mod = learn_stub_analyzer,
-        injector_mod = learn_mem0_injector,
+        injector_mod = learn_kstore_injector,
         validator_mod= learn_human_validator,
         tracer_mod   = learn_generic_llm_tracer,
         injection_enabled = true
@@ -99,7 +92,6 @@ init_per_suite(Config) ->
 end_per_suite(Config) ->
     gen_server:stop(proplists:get_value(engine, Config)),
     gen_server:stop(proplists:get_value(store,  Config)),
-    meck:unload(learn_mem0),
     ok.
 
 init_per_testcase(_TC, Config) -> Config.
@@ -119,12 +111,12 @@ trace_call_records_trace(Config) ->
     Engine = proplists:get_value(engine, Config),
     Store  = proplists:get_value(store,  Config),
 
-    Before  = maps:get(total, learn_mem0_store:count_traces(Store), 0),
+    Before  = maps:get(total, learn_kstore:count_traces(Store), 0),
     Fun     = fun(_) -> <<"response">> end,
     learn:trace_call(Engine, Fun, [<<"test task">>]),
     timer:sleep(100),   %% async trace recording
 
-    After = maps:get(total, learn_mem0_store:count_traces(Store), 0),
+    After = maps:get(total, learn_kstore:count_traces(Store), 0),
     ?assert(After > Before).
 
 trace_call_handles_agent_crash(Config) ->
@@ -161,7 +153,7 @@ knowledge_approve_reject(Config) ->
         priority     = normal,
         created_at   = erlang:system_time(millisecond)
     },
-    learn_mem0_store:store_knowledge(Store, Item),
+    learn_kstore:store_knowledge(Store, Item),
 
     Approved = learn:knowledge_approve(Engine, Item#knowledge_item.item_id),
     ?assertMatch(#knowledge_item{}, Approved),
@@ -184,7 +176,7 @@ knowledge_pin_unpin(Config) ->
         priority     = normal,
         created_at   = erlang:system_time(millisecond)
     },
-    learn_mem0_store:store_knowledge(Store, Item),
+    learn_kstore:store_knowledge(Store, Item),
 
     Pinned   = learn:knowledge_pin(Engine, Item#knowledge_item.item_id),
     ?assertEqual(pinned, Pinned#knowledge_item.priority),
@@ -227,7 +219,7 @@ learn_with_stub_analyzer(Config) ->
         created_at   = erlang:system_time(millisecond),
         analyzed     = false
     },
-    learn_mem0_store:store_trace(Store, Trace),
+    learn_kstore:store_trace(Store, Trace),
     timer:sleep(50),
 
     %% stub_analyzer returns one candidate fix

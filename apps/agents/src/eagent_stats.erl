@@ -6,8 +6,8 @@
 %% (GET /api/eagents/stats, page /eagents).
 %%
 %% A row: ts, instance, kind, path (fast: answered from a learned procedure,
-%% no model | deep: the local model through pearl), escalated (a fast attempt
-%% gave way to the model) and why, duration_ms (request to answer), model_ms
+%% no model | deep: the local model | template: a prepared explanation, the
+%% model could not be asked), escalated (a fast attempt gave way) and why, duration_ms (request to answer), model_ms
 %% (the model's part), procedure, learned (deep: learned | merged | skipped),
 %% run_id (agentlearn trace), error, outcome (filled in once agentlearn or a
 %% person scores the run). The last 300 runs also keep their phase trace and
@@ -65,16 +65,19 @@ summary(Opts) ->
     Bucket = bucket_ms(Window),
     Fast = [R || #{path := fast} = R <- Rows],
     Deep = [R || #{path := deep} = R <- Rows],
+    Template = [R || #{path := template} = R <- Rows],
     Ok = [R || R <- Rows, not maps:get(error, R, false)],
     Procs = procedures(Inst),
     #{window_ms => Window, bucket_ms => Bucket, generated_at => Now, from => From,
       instance => case Inst of all -> null; {prefix, P} -> <<P/binary, "*">>; I -> I end,
       totals => #{runs => length(Rows), fast => length(Fast), deep => length(Deep),
+                  template => length(Template),
                   escalated => length([R || #{escalated := true} = R <- Rows]),
                   errors => length(Rows) - length(Ok),
                   local_share => share(length(Fast), length(Ok))},
       latency => #{fast  => lat([D || #{duration_ms := D} <- Fast]),
                    deep  => lat([D || #{duration_ms := D, error := false} <- Deep]),
+                   template => lat([D || #{duration_ms := D} <- Template]),
                    model => lat([M || #{model_ms := M} <- Deep, is_integer(M)])},
       series => series(Rows, From, Now, Bucket),
       outcomes => #{fast => outcome_counts(Fast), deep => outcome_counts(Deep)},
@@ -240,6 +243,7 @@ series(Rows, From, Now, Bucket) ->
          F = [D || #{path := fast, duration_ms := D} <- Rs],
          Dp = [D || #{path := deep, duration_ms := D, error := false} <- Rs],
          #{t => K, fast => length(F), deep => length([x || #{path := deep} <- Rs]),
+           template => length([x || #{path := template} <- Rs]),
            escalated => length([x || #{escalated := true} <- Rs]),
            fast_p50 => percentile(F, 50), deep_p50 => percentile(Dp, 50)}
      end || K <- Keys].
@@ -276,12 +280,15 @@ profile_list() ->
 %% how many model runs that took.
 learning(Procs) ->
     Count = fun(S) -> length([P || #{<<"status">> := X} = P <- Procs, X =:= S]) end,
-    ToCommit = [C - Cr || #{<<"committed_at">> := C, <<"created_at">> := Cr} <- Procs, is_integer(C)],
-    ToLocal = [F - Cr || #{<<"first_fast_at">> := F, <<"created_at">> := Cr} <- Procs, is_integer(F)],
-    Runs = [N || #{<<"model_runs_to_commit">> := N} <- Procs, is_integer(N)],
+    %% learning speed: only what was learned, not what a product shipped (seeds)
+    Learned = [P || P <- Procs, not maps:is_key(<<"seed_id">>, P)],
+    ToCommit = [C - Cr || #{<<"committed_at">> := C, <<"created_at">> := Cr} <- Learned, is_integer(C)],
+    ToLocal = [F - Cr || #{<<"first_fast_at">> := F, <<"created_at">> := Cr} <- Learned, is_integer(F)],
+    Runs = [N || #{<<"model_runs_to_commit">> := N} <- Learned, is_integer(N)],
     #{procedures => #{progenitor => Count(<<"progenitor">>), committed => Count(<<"committed">>),
                       mature => Count(<<"mature">>), retired => Count(<<"retired">>),
-                      awaiting_approval => Count(<<"awaiting_approval">>)},
+                      awaiting_approval => Count(<<"awaiting_approval">>),
+                      seeded => length(Procs) - length(Learned)},
       time_to_trusted_ms => #{p50 => percentile(ToCommit, 50), count => length(ToCommit)},
       time_to_local_ms => #{p50 => percentile(ToLocal, 50), count => length(ToLocal)},
       model_runs_to_trusted => #{p50 => percentile(Runs, 50), count => length(Runs)}}.
@@ -302,6 +309,7 @@ instances(Rows, Procs, Inst) ->
            Mine = [Pr || #{<<"instance">> := X} = Pr <- Procs, X =:= I],
            #{id => I, name => maps:get(<<"name">>, P, I), kind => maps:get(<<"kind">>, P, null),
              runs => length(Rs), fast => length(F), deep => length(D),
+             template => length([x || #{path := template} <- Rs]),
              local_share => share(length(F), length(Rs)),
              fast_p50 => percentile([X || #{duration_ms := X} <- F], 50),
              deep_p50 => percentile([X || #{duration_ms := X, error := false} <- D], 50),

@@ -48,6 +48,20 @@
     <div id="commerce"></div>
   </section>
 
+  <section class="card" id="files-card" hidden>
+    <div class="chart-head"><h2>Files <span class="dim">its folders: organize, archive, send to a listed host (the profile's files)</span></h2></div>
+    <div class="inline-form"><select id="files-root"></select><input type="search" id="files-path" placeholder="sub/folder (empty: the root)">
+      <select id="files-sort"><option value="name">by name</option><option value="size">by size</option><option value="mtime">newest first</option><option value="type">by kind</option></select>
+      <button id="files-open">Open</button></div>
+    <div id="files-list"></div>
+    <div class="inline-form"><span class="muted">Organize this folder</span>
+      <select id="files-by"><option value="type">by kind</option><option value="extension">by extension</option><option value="date">by date (YYYY/MM)</option></select>
+      <button id="files-plan">Show the plan</button><button id="files-apply" disabled>Organize</button>
+      <button id="files-archive">Archive this folder</button><select id="files-format"><option>tar.gz</option><option>zip</option></select></div>
+    <div id="files-plan-out"></div>
+    <div id="files-archives"></div>
+  </section>
+
   <section class="card" id="followups-card">
     <div class="chart-head"><h2>Follow-ups, notes and messages <span class="dim">what it planned to check again, noted for later, or told its owner</span></h2></div>
     <div id="followups"></div>

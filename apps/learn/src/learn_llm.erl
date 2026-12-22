@@ -35,7 +35,13 @@ chat(Model, SystemPrompt, UserMsg) ->
 
 -spec chat(binary(), binary(), binary(), map()) -> {ok, binary()} | {error, term()}.
 chat(Model, SystemPrompt, UserMsg, Opts) ->
-    BaseUrl = maps:get(chat_url, Opts, learn_llm_cfg:chat_url()),
+    case maps:get(chat_url, Opts, learn_llm_cfg:chat_url()) of
+        BaseUrl when is_binary(BaseUrl) -> chat(Model, SystemPrompt, UserMsg, Opts, BaseUrl);
+        %% the product's policy: no model
+        _ -> {error, no_model}
+    end.
+
+chat(Model, SystemPrompt, UserMsg, Opts, BaseUrl) ->
     ApiKey  = maps:get(api_key,  Opts, learn_llm_cfg:api_key()),
     Url     = binary_to_list(<<BaseUrl/binary, "/chat/completions">>),
 

@@ -1,22 +1,20 @@
-%% learn_mem0_injector.erl
+%% learn_kstore_injector.erl
 %%
-%% Knowledge injector that uses mem0's built-in semantic search.
-%% Replaces learn_vkb_injector / learn_smart_injector.
-%% No vector store, no embedding calls — mem0 handles all of that.
+%% Knowledge injector over the learning store (learn_kstore).
 %%
 %% Search strategy:
-%%   1. Pinned items   — always injected first (from ETS cache)
-%%   2. semantic search — the store's (learn_kb_index in the local
-%%                        vector store with the local backend, mem0's own
-%%                        search with the mem0 backend)
-%%   3. ETS text scan  — fallback if that is unavailable
-%%
+%%   1. Pinned items   always injected first
+%%   2. the best of the rest, ranked by the store (learn_kb_index in the node's vector store,
+%%      a keyword scan when that is unavailable), with the filter inside the ranking: active
+%%      items this instance may be offered, so other instances' items never take a place
+%%      (they were ranked first and filtered after, until 20 December 2026)
+
 %% Instances. inject/3 gets the run's environment: with an instance in it
 %% (`profile`, as learn_profile_runner sets it), only items for that
 %% instance are offered — items tagged "instance:<id>" (the engine tags what
 %% it learns from an instance's runs) or untagged (general rules).
 
--module(learn_mem0_injector).
+-module(learn_kstore_injector).
 -behaviour(learn_injector).
 -include("learn.hrl").
 
@@ -39,28 +37,20 @@ inject(TaskInput, StorePid, Env) ->
     end,
     Mine = fun(Items) -> [I || I <- Items, for_instance(I, Instance)] end,
     %% 1. Pinned items always go in first
-    Pinned    = Mine(safe(fun() -> learn_mem0_store:list_pinned(StorePid, <<"active">>) end, [])),
+    Pinned    = Mine(safe(fun() -> learn_kstore:list_pinned(StorePid, <<"active">>) end, [])),
     PinnedIds = [I#knowledge_item.item_id || I <- Pinned],
     Remaining = max(0, ?MAX_ITEMS - length(Pinned)),
 
-    %% 2. Semantic search for the rest
+    %% 2. The best of the rest: the store ranks only active items this instance may be
+    %% offered (the filter is inside the ranking, so other instances' items take no place);
+    %% pinned ones are already in, so as many more are asked for and left out.
     Relevant = case Remaining > 0 of
         false -> [];
         true  ->
-            %% Over-fetch: other instances' items are filtered out after ranking.
-            case backend_search(TaskInput, Remaining * 4, StorePid) of
-                {items, Items} ->
-                    lists:sublist([I || I <- Mine(Items),
-                                        not lists:member(I#knowledge_item.item_id, PinnedIds)],
-                                  Remaining);
-                {ok, Results} ->
-                    lists:sublist(Mine(resolve_and_filter(Results, PinnedIds, Remaining * 4, StorePid)),
-                                  Remaining);
-                {error, Reason} ->
-                    logger:warning("[mem0_injector] search failed: ~p — using ETS fallback",
-                                   [Reason]),
-                    lists:sublist(Mine(ets_fallback(TaskInput, PinnedIds, Remaining * 4)), Remaining)
-            end
+            Found = safe(fun() -> learn_kstore:query(StorePid, TaskInput, <<"active">>,
+                                                     Remaining + length(PinnedIds), #{instance => Instance})
+                         end, []),
+            lists:sublist([I || I <- Found, not lists:member(I#knowledge_item.item_id, PinnedIds)], Remaining)
     end,
 
     case Pinned =:= [] andalso Relevant =:= [] of
@@ -87,41 +77,8 @@ for_instance(#knowledge_item{tags = Tags}, Instance) ->
 %% Internal
 %% ---------------------------------------------------------------------------
 
-%% Local backend: the store ranks (vector index, keyword fallback) and
-%% returns items. mem0 backend: mem0's search results.
-backend_search(Query, Limit, StorePid) ->
-    case learn_mem0_store:knowledge_backend() of
-        local -> {items, safe(fun() -> learn_mem0_store:query(StorePid, Query, <<"active">>, Limit) end, [])};
-        mem0  -> learn_mem0:search(Query, Limit)
-    end.
 
-resolve_and_filter(SearchResults, ExcludeIds, Limit, StorePid) ->
-    ItemIds = [maps:get(<<"item_id">>, maps:get(<<"metadata">>, R, #{}), undefined)
-               || R <- SearchResults],
-    ValidIds = [Id || Id <- ItemIds,
-                      Id =/= undefined,
-                      not lists:member(Id, ExcludeIds)],
-    lists:filtermap(fun(Id) ->
-        case safe(fun() -> learn_mem0_store:get_item(StorePid, Id) end, undefined) of
-            #knowledge_item{status = active} = Item -> {true, Item};
-            _ -> false
-        end
-    end, lists:sublist(ValidIds, Limit)).
 
-ets_fallback(Query, ExcludeIds, Limit) ->
-    %% Direct ETS scan when mem0 unreachable
-    QueryLower = string:lowercase(Query),
-    All = try
-        [Item || {_, Item} <- ets:tab2list(al_knowledge),
-                 Item#knowledge_item.status =:= active,
-                 not lists:member(Item#knowledge_item.item_id, ExcludeIds)]
-    catch _:_ -> [] end,
-    Matched = [I || I <- All,
-                    binary:match(
-                        string:lowercase(<<(I#knowledge_item.content)/binary, " ",
-                                           (I#knowledge_item.applies_when)/binary>>),
-                        QueryLower) =/= nomatch],
-    lists:sublist(Matched, Limit).
 
 format_block([], []) -> <<>>;
 format_block(Pinned, Relevant) ->

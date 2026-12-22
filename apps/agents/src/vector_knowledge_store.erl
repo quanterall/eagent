@@ -117,15 +117,17 @@ search(Domain, QueryText, K) ->
     {ok, [{float(), binary(), map()}]} | {error, term()}.
 search(Domain, QueryText, K, Opts) ->
     Hybrid = maps:get(hybrid, Opts, true),
+    %% filter => fun((Id, Meta) -> boolean()): only what it admits is ranked (vecstore)
+    FOpts = maps:with([filter], Opts),
     case kb_embeddings:embed([QueryText]) of
         {ok, [QueryVector]} ->
-            SOpts = case Hybrid of true -> #{text => QueryText}; false -> #{} end,
+            SOpts = case Hybrid of true -> FOpts#{text => QueryText}; false -> FOpts end,
             case vecstore:search(store(Domain), QueryVector, K, SOpts) of
                 {ok, Results} -> {ok, format_results(Results)};
                 Err -> Err
             end;
         {error, _} = Err when Hybrid ->
-            case catch vecstore:search_text(store(Domain), QueryText, K) of
+            case catch vecstore:search_text(store(Domain), QueryText, K, FOpts) of
                 {ok, Hits} -> {ok, [{S / (1 + S), Id, M#{<<"match">> => <<"keywords">>}} || {Id, M, S} <- Hits]};
                 _ -> Err
             end;

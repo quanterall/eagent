@@ -44,7 +44,7 @@ set(Cfg) ->
 %% ---------------------------------------------------------------------------
 %% Accessors — cheap persistent_term reads on the hot path
 %% ---------------------------------------------------------------------------
--spec chat_url()          -> binary().
+-spec chat_url()          -> binary() | undefined.
 -spec api_key()           -> binary().
 -spec model()             -> binary().
 -spec embedding_url()     -> binary().
@@ -82,13 +82,26 @@ from_env() ->
     AppEnv = fun(Key, Default) ->
         application:get_env(learn, Key, Default)
     end,
-    #{
-        chat_url          => E(["AGENTLEARN_LLM_BASE_URL", "VLLM_BASE_URL"],
-                               to_bin(AppEnv(vllm_base_url, "http://localhost:8000/v1"))),
-        api_key           => E(["AGENTLEARN_LLM_API_KEY", "VLLM_API_KEY"],
-                               to_bin(AppEnv(vllm_api_key, "none"))),
-        model             => E(["AGENTLEARN_LLM_MODEL", "LLM_MODEL"],
-                               to_bin(AppEnv(llm_model, "meta-llama/Llama-3.1-8B-Instruct"))),
+    %% learn's own AGENTLEARN_* first; then the product's policy
+    %% (models:endpoint/2: none leaves chat_url undefined, and learn's model
+    %% calls answer no_model), else eAgent's defaults as always
+    Chat = case models:endpoint(learn, #{}) of
+        {ok, #{base_url := PU, api_key := PK, model := PM}} ->
+            #{chat_url => E(["AGENTLEARN_LLM_BASE_URL"], PU), api_key => E(["AGENTLEARN_LLM_API_KEY"], PK),
+              model => E(["AGENTLEARN_LLM_MODEL"], PM)};
+        {none, _} ->
+            #{chat_url => E(["AGENTLEARN_LLM_BASE_URL"], undefined),
+              api_key => E(["AGENTLEARN_LLM_API_KEY"], <<"none">>),
+              model => E(["AGENTLEARN_LLM_MODEL"], undefined)};
+        default ->
+            #{chat_url => E(["AGENTLEARN_LLM_BASE_URL", "VLLM_BASE_URL"],
+                            to_bin(AppEnv(vllm_base_url, "http://localhost:8000/v1"))),
+              api_key => E(["AGENTLEARN_LLM_API_KEY", "VLLM_API_KEY"],
+                           to_bin(AppEnv(vllm_api_key, "none"))),
+              model => E(["AGENTLEARN_LLM_MODEL", "LLM_MODEL"],
+                         to_bin(AppEnv(llm_model, "meta-llama/Llama-3.1-8B-Instruct")))}
+    end,
+    Chat#{
         embedding_url     => E("EMBEDDING_BASE_URL",
                                to_bin(AppEnv(embedding_base_url, "http://localhost:8001/v1"))),
         embedding_model   => E("EMBEDDING_MODEL",

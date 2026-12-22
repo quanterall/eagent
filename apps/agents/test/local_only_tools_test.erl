@@ -21,7 +21,9 @@ only_eagent_tools() ->
                              doc_search, doc_read, doc_create, doc_edit,
                              %% selling and buying: the instance's own shop and listed sellers (eagent_commerce)
                              commerce_catalog, commerce_sales, commerce_sell, commerce_quote, commerce_buy,
-                             commerce_purchases, commerce_discover, commerce_add_seller]),
+                             commerce_purchases, commerce_discover, commerce_add_seller,
+                             %% local files, inside the profile's roots; sends over ssh to listed hosts only
+                             files_list, files_organize, files_archive, files_archives, files_send]),
                  lists:sort(agent_tools:list_tools())),
     [?assertEqual({error, {unknown_tool, T}}, agent_tools:execute_tool(T, #{}))
      || T <- [shell, http_request, fetch_url, web_search, file_write, reload_module, jina_search]],

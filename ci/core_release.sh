@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci/core_release.sh: eAgent's core release (eagent_core) has no domain and none of the
-# optional apps, and serves without them. Checks:
+# optional apps (model selection included), and serves without them. Checks:
 #   1. the release has none of their apps;
 #   2. booted, it serves; /commerce/ and /averato-agent/ need a token (no extension made
 #      them public); the NCM API is not there;
@@ -12,7 +12,7 @@ rebar3 release -n eagent_core > /dev/null
 REL="$ROOT/_build/default/rel/eagent_core"
 
 fail=0
-for app in commerce market averato sandbox ncm mqtt_bridge; do
+for app in commerce market averato sandbox ncm mqtt_bridge model_select files; do
     if ls "$REL/lib" | grep -q "^$app-"; then echo "FAIL the core release has $app"; fail=1; fi
 done
 [[ $fail == 0 ]] && echo "ok   the core release has no domain and no optional app"
@@ -52,7 +52,10 @@ if [[ "$got" != "200" ]]; then echo "ok   $got /api/eagents/commerce (not commer
 
 # inside: no extension registered, no domain's module on the code path
 Inside=$(VMARGS_PATH="$TMP/vm.args" "$REL/bin/eagent_core" eval \
-  '{eagent_ext:modules(), [M || M <- [eagent_commerce, eagent_market, eagent_averato, eagent_keyd, eagent_run_code, ncm, mqtt_client], code:which(M) =/= non_existing]}.')
+  '{eagent_ext:modules(), [M || M <- [eagent_commerce, eagent_market, eagent_averato, eagent_keyd, eagent_run_code, ncm, mqtt_client,
+                                        llm_selector, model_selection_strategy, local_runtime_manager, cost_tracker,
+                                        eagent_ext_files, eagent_files],
+                               code:which(M) =/= non_existing]}.')
 if [[ "${Inside// /}" == "{[],[]}" ]]; then echo "ok   no extension registered, no domain module found";
 else echo "FAIL inside the node: $Inside"; fail=1; fi
 

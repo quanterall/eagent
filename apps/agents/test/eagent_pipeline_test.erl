@@ -136,6 +136,10 @@ pipeline_test_() ->
         {"different numbers mean a different request",                fun numbers_guard/0},
         {"mode deep skips the fast path",                             fun mode_deep/0},
         {"an abnormal value escalates to the model",                  fun abnormal_escalates/0},
+        {"without a model an abnormal replay is explained",           fun no_model_abnormal/0},
+        {"procedure and profile explanations win over defaults",     fun explanation_sources/0},
+        {"without a model nor procedure: what it can answer",         fun no_model_no_procedure/0},
+        {"a failed model call is explained, the error kept",          fun model_failure_explained/0},
         {"writes need the model unless the profile allows them",     fun writes_need_model/0},
         {"fast path off for the instance",                            fun disabled_profile/0},
         {"another number in a slot replays with it",                  fun slot_replays/0},
@@ -250,6 +254,72 @@ abnormal_escalates() ->
     %% both the replay and the model's run are in the trace
     ?assertEqual(2, length([x || #{phase := execute} <- maps:get(phase_trace, R)])).
 
+no_model_abnormal() ->
+    N = deep_calls(),
+    {ok, R} = run_no_model(?ASK),
+    #{path := template, procedure := ProcId, escalated := Esc, reply := Reply,
+      template := #{key := <<"abnormal">>, source := default, cause := no_model}} = R,
+    ?assert(is_binary(ProcId)),
+    ?assertNotEqual(nomatch, binary:match(Esc, <<"abnormal">>)),
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"pressure_bar is 7.5 bar, outside its normal range (0 to 6)">>)),
+    %% what the replay read before it stopped
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"What the routine check read:\n- pressure_bar: 7.5 now">>)),
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"no model is configured">>)),
+    ?assertEqual(N, deep_calls()),
+    ?assertNot(maps:is_key(model_error, R)),
+    %% the trace is in order: the last reason phase is the one that gave way
+    Reason = lists:last([D || #{phase := reason, data := D} <- maps:get(phase_trace, R)]),
+    ?assertMatch(#{model := false, no_model := _}, Reason),
+    %% the dashboard counts it
+    _ = sys:get_state(eagent_stats),
+    #{totals := #{template := T}} = eagent_stats:summary(#{window_ms => 3_600_000, instance => <<"pump-x200">>}),
+    ?assert(T >= 1).
+
+explanation_sources() ->
+    Custom = maps:put(<<"explanations">>,
+                      #{<<"abnormal:pressure_bar">> => <<"Pump pressure {value}{unit} is too high. {missing}">>},
+                      ?PUMP),
+    {ok, _} = device_profiles:put_profile(Custom),
+    try
+        {ok, #{reply := R1, template := #{key := <<"abnormal:pressure_bar">>, source := profile}}} =
+            run_no_model(?ASK),
+        %% filled where known, left where not
+        ?assertMatch(<<"Pump pressure 7.5 bar is too high. {missing}", _/binary>>, R1),
+        [#{<<"id">> := Id}] = [P || #{<<"status">> := <<"committed">>} = P <- procedure_store:list(<<"pump-x200">>)],
+        _ = procedure_store:update(Id, fun(P) ->
+                P#{<<"explanations">> => #{<<"abnormal">> => <<"Seed text for {procedure}">>}} end),
+        {ok, #{reply := R2, template := #{key := <<"abnormal">>, source := procedure}}} = run_no_model(?ASK),
+        ?assertMatch(<<"Seed text for What is the pressure now?", _/binary>>, R2),
+        _ = procedure_store:update(Id, fun(P) -> maps:remove(<<"explanations">>, P) end)
+    after
+        {ok, _} = device_profiles:put_profile(?PUMP)
+    end.
+
+no_model_no_procedure() ->
+    {ok, R} = run_no_model(<<"Is the bypass valve open?">>),
+    #{path := template, procedure := null, escalated := null, reply := Reply,
+      template := #{key := <<"no_procedure">>, cause := no_model}} = R,
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"X200 dosing pump has no learned answer">>)),
+    %% it offers what it can answer without a model
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"It can answer, for example:\n- ", ?ASK/binary>>)).
+
+model_failure_explained() ->
+    Failing = fun(_) -> {error, {model_call_failed, {request_failed, econnrefused}}} end,
+    %% by default a failed call is an error, as before
+    ?assertMatch({error, {model_call_failed, _}}, eagent_pipeline:run(<<"pump-x200">>, ?ASK, #{deep => Failing})),
+    %% a product that asks for it gets the prepared explanation instead
+    application:set_env(agents, template_on_model_failure, true),
+    try model_failure_explained1(Failing) after application:unset_env(agents, template_on_model_failure) end.
+
+model_failure_explained1(Failing) ->
+    {ok, R} = eagent_pipeline:run(<<"pump-x200">>, ?ASK, #{deep => Failing}),
+    #{path := template, model_error := Err, reply := Reply, template := #{cause := model_failed}} = R,
+    ?assertNotEqual(nomatch, binary:match(Err, <<"econnrefused">>)),
+    ?assertNotEqual(nomatch, binary:match(Reply, <<"the model could not be asked">>)),
+    %% the trace is in order: the last reason phase is the one that gave way
+    Reason = lists:last([D || #{phase := reason, data := D} <- maps:get(phase_trace, R)]),
+    ?assertMatch(#{model := true, fallback := template}, Reason).
+
 writes_need_model() ->
     Proc = #{<<"id">> => <<"proc_w">>, <<"instance">> => <<"pump-x200">>, <<"status">> => <<"committed">>,
              <<"example">> => <<"restart the pump">>, <<"kind">> => <<"steps">>,
@@ -318,7 +388,7 @@ merges_by_signature() ->
 
 request_specific_skipped() ->
     Text = <<"Die Pumpe muss nach 5000 Betriebsstunden gewartet werden, bitte planen.">>,
-    Steps = [#{<<"tool">> => <<"translate_de_en">>, <<"args">> => #{<<"text">> => Text}}],
+    Steps = [#{<<"tool">> => <<"ask_owner">>, <<"args">> => #{<<"owner">> => <<"pump-x100">>, <<"question">> => Text}}],
     ?assertEqual({skipped, request_specific},
                  fast_path:learn(<<"pump-x200">>, <<"Neue Mitteilung: ", Text/binary>>, <<"…"/utf8>>, calls(Steps), undefined)).
 
@@ -391,6 +461,11 @@ stub_model(Msg) ->
     Result = agent_tools:execute_tool(device_metrics, Args),
     {ok, <<"The pressure is normal.">>, [#{tool => <<"device_metrics">>, args => Args, result => Result}],
      undefined}.
+
+%% As eagent_chat's deep path answers when no model is configured.
+run_no_model(Msg) ->
+    eagent_pipeline:run(<<"pump-x200">>, Msg,
+                        #{deep => fun(_) -> {error, {no_model, <<"not configured (ANTODON_MODEL_URL)">>}} end}).
 
 deep_calls() ->
     [{n, N}] = ets:lookup(?DEEP_CALLS, n),

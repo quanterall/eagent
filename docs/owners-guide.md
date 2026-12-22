@@ -279,6 +279,7 @@ on next use, so changes apply at once.
 | `fast_path_writes` | bool (default false) | may a learned procedure that changes the target run without the model |
 | `model` | string | a specific model instead of the stack default |
 | `max_tool_rounds` | 1..30 | tool-call rounds per request (default 5, or the node's `EAGENT_MAX_TOOL_ROUNDS`); with it, the model sees "round N of M" after each round. For work, not only answers: a planner reading a repository needs more than a device owner reading a metric |
+| `temperature` | 0..2 | how much the model may vary its answer; **0** where it must be exact (a card, a schema, a term the program reads). Left out: the caller's creativity, else the model server's own default |
 | `output_schema` | JSON schema | the answer must be JSON of this shape: an answer that is not is restated once with the server holding the output to the schema |
 
 ### 4.2 Asking an instance
@@ -293,7 +294,7 @@ on next use, so changes apply at once.
 - `mode`: `"auto"` (default: a learned procedure if one fits, else the
   model) or `"deep"` (always the model: diagnoses, explanations).
 - `requester`: who asks, kept with the run (prefixed with your client name).
-- `max_tool_rounds`, `output_schema` (optional): this request's own, over the
+- `max_tool_rounds`, `output_schema`, `temperature` (optional): this request's own, over the
   profile's (see the profile fields). Work in stages asks for a different shape
   at each stage: a survey, an outline, then each part in detail.
 - `conversation_id` (optional): keeps separate conversations of one

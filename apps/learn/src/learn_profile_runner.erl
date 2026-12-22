@@ -71,7 +71,15 @@ chat(ProfileId, Message, Opts) ->
     end.
 
 %% The deep path: the agent (the model), with learned rules, as a traced run.
+%% The product's policy may say there is no model (models:endpoint/2): then
+%% nothing is started or traced, and the pipeline answers on its template path.
 deep_run(ProfileId, Message, Env, Thread) ->
+    case models:endpoint(learn, #{instance => ProfileId}) of
+        {none, Why} -> {error, {no_model, Why}};
+        _ -> deep_run1(ProfileId, Message, Env, Thread)
+    end.
+
+deep_run1(ProfileId, Message, Env, Thread) ->
     case device_profiles:start_agent(ProfileId) of
         {ok, #{pid := Agent}} ->
             TraceId = learn_utils:new_id(),
@@ -194,6 +202,7 @@ learn_map() ->
     #{traces_analyzed => R#learning_report.traces_analyzed,
       candidates_generated => R#learning_report.candidates_generated,
       candidates_promoted => R#learning_report.candidates_promoted,
+      candidates_unsaved => R#learning_report.candidates_unsaved,
       candidates_rejected => R#learning_report.candidates_rejected,
       knowledge_deprecated => R#learning_report.knowledge_deprecated,
       duration_ms => R#learning_report.duration_ms}.
@@ -233,7 +242,7 @@ knowledge_for(ProfileId, Message) ->
     case whereis(?ENGINE) of
         undefined -> <<>>;
         _ ->
-            try learn_mem0_injector:inject(Message, whereis(learn_store), #{profile => ProfileId}) of
+            try learn_kstore_injector:inject(Message, whereis(learn_store), #{profile => ProfileId}) of
                 #injection_result{system_prompt_additions = T} when is_binary(T) -> T;
                 _ -> <<>>
             catch _:_ -> <<>>

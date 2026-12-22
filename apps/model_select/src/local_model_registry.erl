@@ -4,7 +4,7 @@
 %% Stores capabilities, VRAM requirements, Ollama pull IDs and runtime hints.
 %% No process - purely functional lookups used by model_selection_strategy.
 -module(local_model_registry).
--include_lib("agents/include/local_runtime.hrl").
+-include("local_runtime.hrl").
 
 -export([
     all/0,

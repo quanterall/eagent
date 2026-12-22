@@ -64,16 +64,7 @@ init(Options) ->
             modules => [openai_config]
         },
         
-        % Cost tracking service
-        #{
-            id => cost_tracker,
-            start => {cost_tracker, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [cost_tracker]
-        },
-        
+        % (cost tracking: the optional model_select app)
         % Request rate limiter service
         #{
             id => openai_rate_limiter,

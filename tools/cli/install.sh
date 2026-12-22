@@ -14,7 +14,7 @@ BY=${BYOBU_CONFIG_DIR:-$HOME/.byobu}
 MARK="# eagent prompt (tools/cli/install.sh)"
 
 if [ "${1:-}" = "--remove" ]; then
-  rm -f "$HOME/.local/bin/eagent" "$HOME/.local/bin/eagent-doc" "$HOME/.local/bin/eagent-commerce" "$BY/bin/30_eagent"
+  rm -f "$HOME/.local/bin/eagent" "$HOME/.local/bin/eagent-doc" "$HOME/.local/bin/eagent-commerce" "$HOME/.local/bin/eagent-files" "$BY/bin/30_eagent"
   [ -f "$BY/keybindings.tmux" ] && sed -i "/$MARK/,/# end of eagent prompt/d" "$BY/keybindings.tmux"
   [ -f "$BY/status.eagent-backup" ] && mv "$BY/status.eagent-backup" "$BY/status"
   [ -f "$BY/status.eagent-created" ] && rm -f "$BY/status" "$BY/status.eagent-created"
@@ -25,6 +25,7 @@ mkdir -p "$HOME/.local/bin" "$HOME/.config/eagent" "$BY/bin"
 ln -sf "$HERE/eagent" "$HOME/.local/bin/eagent"
 ln -sf "$HERE/eagent-doc" "$HOME/.local/bin/eagent-doc"
 ln -sf "$HERE/eagent-commerce" "$HOME/.local/bin/eagent-commerce"
+ln -sf "$HERE/eagent-files" "$HOME/.local/bin/eagent-files"
 command -v escript > /dev/null || echo "note: /doc and /commerce need Erlang/OTP 27 (escript) on this computer"
 if [ -n "${1:-}" ]; then
   printf 'EAGENT_URL=%s\n' "$1" > "$HOME/.config/eagent/cli.env"
