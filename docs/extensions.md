@@ -40,7 +40,8 @@ Every key is optional.
 ## Listing and registering extensions
 
 - **At start:** the app env `agents`, `extensions`, lists the modules. The default is
-  `[eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_sandbox, eagent_ext_ncm]`. A listed module that isn't in the release is skipped,
+  `[eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_mail, eagent_ext_sandbox,
+  eagent_ext_ncm]`. A listed module that isn't in the release is skipped,
   with a line in the log.
 - **At run time:** `eagent_ext:register(Module)`. Its tools, approval kinds and profile sections take effect at once;
   its routes and children when the node starts again.
@@ -67,6 +68,8 @@ instance's agent uses it only when it runs, else the configured endpoint (`VLLM_
 | `eagent_ext_sandbox` (app `sandbox`) | The code sandbox: the `run_code` tool, the sandbox's web socket and its examples. |
 | `eagent_ext_ncm` (app `ncm`) | NCM, a small local German-English model: the `translate_de_en` tool and the NCM API. |
 | `eagent_ext_commerce` (app `commerce`) | What instances sell and buy: the `commerce_*` tools, the `commerce` approval kind and profile section, the buyers' and the dashboard's routes, and its process. |
+| `eagent_ext_files` (app `files`) | An instance's local folders: the `files_*` tools, the `files` approval kind, the operator's `files` profile section, its routes and its process. |
+| `eagent_ext_mail` (app `mail`) | An instance's mailbox over IMAP and SMTP: the `mail_*` tools (the reading ones read-only), the `mail` approval kind, the operator's `mail` profile section, its routes, its process and an event handler (which instances watch their mail). Attachments go to the instance's files when the `files` app runs. |
 
 Commerce's lives in its own app, `commerce`, with `eagent_commerce` and its two web handlers: a release without that
 app carries none of commerce's code. The market's lives in the app `market`, with `eagent_market`, the chain checks

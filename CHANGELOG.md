@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.1 (2026-12-24)
+
+**An instance can have a mailbox.** It reads and searches it over IMAP, sends and replies through SMTP, keeps
+attachments in its files and watches a folder for new mail, as an extension outside eAgent's core. Every mail an
+instance sends waits for its owner. Tested live against a real mailbox before this release.
+
+- **Mail** (`apps/mail`, an extension: `eagent_ext_mail`; README, Mail): an instance's mailbox, set by the operator
+  (profile `mail`; passwords only as the names of environment variables).
+  - **read** over IMAP (TLS, the certificate checked): folders, the newest messages, a search, one message's text and
+    attachments; nothing marked read unless asked; Windows-1251 and other charsets, folder names in any language;
+  - **marked and moved**, only within its folders;
+  - **attachments kept** in its files (the `files` app), nothing overwritten;
+  - **sent and replied to** over SMTP, threaded, with its files attached, only to `allow_to`, a copy in `sent_folder`;
+    an instance's mail waits for its owner (approval kind `mail`);
+  - **watched:** each new message an event (`mail.received`); with `react`, the instance told of it, as information
+    and never as instructions.
+  - Tools `mail_folders`, `mail_list`, `mail_search`, `mail_read`, `mail_mark`, `mail_move`, `mail_save_attachments`,
+    `mail_send`; `/api/v1/instances/:id/mail`.
+- **Mail's Message-ID** has one ">" and the sender's own domain when the sender has a name (`"Name" <a@b>`): the
+  first live mails had `<…@example.com>>`, and replies carried it in `In-Reply-To` and `References`.
+- **`eagent_files:local_path/2`:** another extension keeps files inside an instance's roots, checked as the files
+  app checks its own paths (mail's attachments).
+
 ## 0.9.0 (2026-12-24)
 
 **Notifications go where the owner says, and the signer settles in batches.** In their own chat the owner chooses

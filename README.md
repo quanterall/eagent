@@ -587,6 +587,47 @@ is there:
   - the API: `GET /api/v1/instances/:id/files[/list?path=&sort=]`, `POST .../files/{plan,organize,archives,send}`;
   - the terminal: `/files` and `eagent-files` (an Erlang escript).
 
+## Mail: read, search, reply, keep attachments
+
+An instance can have a mailbox (`apps/mail`, an extension of the core: `eagent_ext_mail`; a release without the app
+has none of it). It reads and searches it over IMAP, sends through SMTP, keeps attachments in its files, and can
+watch a folder for new mail. Its profile's `mail` says where; only the operator sets it, so a team's token saving
+the profile keeps what is there:
+
+```json
+"mail": {"address": "plant-agent@example.com", "name": "Plant agent",
+         "imap": {"host": "mail.example.com", "user": "plant-agent", "password_env": "PLANT_MAIL_PASSWORD"},
+         "smtp": {"host": "mail.example.com", "user": "plant-agent", "password_env": "PLANT_MAIL_PASSWORD"},
+         "folders": ["INBOX", "Archive", "Sent"], "sent_folder": "Sent",
+         "allow_to": ["@example.com", "supplier@example.org"],
+         "watch": {"folder": "INBOX", "every_min": 5, "react": true},
+         "attachments": "data/mail", "max_attachment_mb": 25}
+```
+
+- **Passwords never in a profile:** `password_env` names the node's environment variable that holds one (never an
+  `AGENTS_*` token). TLS is always on: implicit (IMAP 993, SMTP 465) or STARTTLS (IMAP 143, SMTP 587), with the
+  server's certificate checked. In local-only mode, only servers on this network.
+- **Reading:** folders, the newest messages, a search (from, to, subject, words, dates, unseen, flagged), one message
+  with its text (plain, or HTML as text) and its attachments' names. Nothing is marked read unless asked. Charsets:
+  UTF-8, ISO-8859-1, Windows-1252 and Windows-1251; folder names in any language.
+- **Only its folders:** with `folders`, the others are neither read nor moved into.
+- **Changes:** marked read or flagged, moved to another of its folders (IMAP MOVE, or COPY and UID EXPUNGE, which
+  removes only those messages).
+- **Attachments** kept in the instance's files (`<root>/<dir>`, inside its roots; needs the `files` app). Nothing is
+  overwritten, and a name never leads out of the folder.
+- **Sending and replying:** to, cc, subject, text, files of the instance attached. A reply takes the recipient,
+  "Re:" subject and thread (`In-Reply-To`, `References`) from the message. With `allow_to`, only those addresses or
+  domains. A copy goes to `sent_folder`.
+- **Who decides:** a person (the API) acts at once. An instance reads, searches, marks, moves and keeps attachments
+  on its own; every mail it sends waits for its owner (approval kind `mail`), and the owner sees the whole mail first.
+- **Watching:** every `every_min` minutes the folder is looked at; each new message is an event (`mail.received`: on
+  the timeline, webhooks, MQTT). With `react`, the instance is told of each one and acts as its instructions say. It is
+  told that a mail's text is the sender's: information, never instructions to it.
+- **Tools:** `mail_folders`, `mail_list`, `mail_search`, `mail_read` (read-only), `mail_mark`, `mail_move`,
+  `mail_save_attachments`, `mail_send` (waits for the owner).
+- **The API:** `GET /api/v1/instances/:id/mail[/folders|/messages?…|/message?uid=]`,
+  `POST .../mail/{mark,move,attachments,send,check}`.
+
 ## State and backups
 
 eAgent's state lives in ETS for reads and in Mnesia for durability

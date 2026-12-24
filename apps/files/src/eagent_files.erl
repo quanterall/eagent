@@ -33,7 +33,7 @@
 -include_lib("kernel/include/file.hrl").
 
 -export([start_link/0, valid/1, schemas/0, tool/2, execute/1]).
--export([list/3, plan/3, organize/3, archive/2, archives/1, send/3, sends/1, overview/1]).
+-export([list/3, plan/3, organize/3, archive/2, archives/1, send/3, sends/1, overview/1, local_path/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(TAB, eagent_files).
@@ -114,6 +114,16 @@ resolve(F, Ref) when is_binary(Ref) ->
 resolve(_, _) -> throw({error, <<"a path \"<root>/<relative path>\" is needed">>}).
 
 rel(RootPath, Abs) -> binary:part(Abs, byte_size(RootPath), byte_size(Abs) - byte_size(RootPath)).
+
+%% "<root>/<relative path>" of an instance as a path on this node, inside its roots, as
+%% resolve/2 checks it: for another extension that keeps files there (mail's attachments).
+-spec local_path(binary(), binary()) -> {ok, binary()} | {error, binary()}.
+local_path(Inst, Ref) ->
+    run(fun() ->
+        {F, _} = cfg(Inst),
+        {_, Abs, _} = resolve(F, Ref),
+        {ok, Abs}
+    end).
 
 
 %% -- listing ----------------------------------------------------------------------------

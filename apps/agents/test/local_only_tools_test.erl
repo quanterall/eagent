@@ -23,7 +23,10 @@ only_eagent_tools() ->
                              commerce_catalog, commerce_sales, commerce_sell, commerce_quote, commerce_buy,
                              commerce_purchases, commerce_discover, commerce_add_seller,
                              %% local files, inside the profile's roots; sends over ssh to listed hosts only
-                             files_list, files_organize, files_archive, files_archives, files_send]),
+                             files_list, files_organize, files_archive, files_archives, files_send,
+                             %% mail: only the operator's IMAP and SMTP servers, through outbound_policy
+                             mail_folders, mail_list, mail_search, mail_read, mail_mark, mail_move,
+                             mail_save_attachments, mail_send]),
                  lists:sort(agent_tools:list_tools())),
     [?assertEqual({error, {unknown_tool, T}}, agent_tools:execute_tool(T, #{}))
      || T <- [shell, http_request, fetch_url, web_search, file_write, reload_module, jina_search]],

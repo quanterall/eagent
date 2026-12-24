@@ -1,0 +1,11 @@
+{application, mail, [
+    {description, "An instance's mailbox: read and searched over IMAP, mail sent over SMTP, attachments kept in its files, new mail watched for"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    %% its modules (eagent_ext_mail, eagent_mail, mail_imap, mail_mime, mail_handler) run
+    %% under eAgent's own supervisor and router (eagent_ext), started first; eAgent's core
+    %% never calls into it
+    {applications, [kernel, stdlib, crypto, public_key, ssl, gen_smtp]},
+    {licenses, ["Apache-2.0"]},
+    {env, []}
+]}.

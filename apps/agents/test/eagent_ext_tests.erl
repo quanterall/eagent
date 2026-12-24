@@ -37,11 +37,11 @@ no_domain_in_a_core_release() ->
 the_default_has_the_three() ->
     application:unset_env(agents, extensions),
     ok = eagent_ext:load(),
-    ?assertEqual([eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_sandbox,
-                  eagent_ext_ncm],
+    ?assertEqual([eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_mail,
+                  eagent_ext_sandbox, eagent_ext_ncm],
                  eagent_ext:modules()),
-    %% the node's files: a section only the operator sets
-    ?assertEqual([<<"files">>], eagent_ext:operator_sections()),
+    %% the node's files and mail servers: sections only the operator sets
+    ?assertEqual([<<"files">>, <<"mail">>], eagent_ext:operator_sections()),
     ?assertMatch({_, {eagent_run_code, tool}}, eagent_ext:tool(run_code)),
     ?assertMatch({_, {eagent_ext_ncm, tool}}, eagent_ext:tool(translate_de_en)),
     ?assertEqual([<<"run_code">>, <<"translate_de_en">>], eagent_ext:public_tools()),
@@ -52,9 +52,12 @@ the_default_has_the_three() ->
     ?assertEqual([<<"/averato-agent/">>, <<"/commerce/">>], eagent_ext:public_prefixes()),
     [{<<"a2a_targets">>, {eagent_averato_tools, valid_targets}, _},
      {<<"commerce">>, {eagent_commerce, valid}, _},
-     {<<"files">>, {eagent_files, valid}, _}] = eagent_ext:profile_sections(),
+     {<<"files">>, {eagent_files, valid}, _},
+     {<<"mail">>, {eagent_mail, valid}, _}] = eagent_ext:profile_sections(),
     ?assertEqual(eagent_ext_files, eagent_ext:approval_kind(<<"files">>)),
     ?assertMatch({_, {eagent_files, tool}}, eagent_ext:tool(files_send)),
+    ?assertEqual(eagent_ext_mail, eagent_ext:approval_kind(<<"mail">>)),
+    ?assertMatch({_, {eagent_mail, tool}}, eagent_ext:tool(mail_send)),
     ?assertMatch({_, {eagent_averato_tools, tool}}, eagent_ext:tool(call_agent)),
     ?assert(lists:member(eagent_averato, [maps:get(id, C) || C <- eagent_ext:children()])).
 
