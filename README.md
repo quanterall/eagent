@@ -628,6 +628,65 @@ the profile keeps what is there:
 - **The API:** `GET /api/v1/instances/:id/mail[/folders|/messages?…|/message?uid=]`,
   `POST .../mail/{mark,move,attachments,send,check}`.
 
+## Git host and CI: pull requests, reviews, failures
+
+An instance can follow a git host for its people (`apps/githost`, an extension of the core: `eagent_ext_githost`; a
+release without the app has none of it). Gitea so far; the adapter's shapes are GitHub's too. Its profile's `git`
+says where; only the operator sets it:
+
+```json
+"git": {"kind": "gitea", "url": "https://git.example.com", "token_env": "TEAM_GIT_TOKEN",
+        "repos": ["team/pump", "team/valve"],
+        "watch": {"every_min": 5, "branches": ["main"], "react": ["ci_failed", "review_requested"]}}
+```
+
+- **The account is the token's,** held in the node's environment variable `token_env` (never in a profile, never an
+  `AGENTS_*` token). Only the listed repositories are read or written. In local-only mode, only a host on this network.
+  The token needs read access to repositories and issues; writing comments, issues and pull requests needs write.
+- **What waits for the account** (`git_inbox`): reviews asked of it, its own open pull requests with their CI (the
+  failing ones apart), issues assigned to it.
+- **Reading:** pull requests (one with its files, reviews and CI), a diff or one file's, issues with their comments.
+- **CI:** for a pull request's head, a branch or a commit: the checks, the Actions runs, their jobs and the steps that
+  failed. A job's log is read down to what matters: the lines that say what failed, with their numbers, and the log's
+  end, without colours and runner timestamps.
+- **Writes:** a comment, a new issue, a pull request from a pushed branch, a CI run's failed jobs run again. A person
+  (the API) writes at once; an instance's writes wait for its owner (approval kind `git`). Merging is not offered.
+- **Watching:** every `every_min` minutes, each repository's open pull requests and the watched branches. Each change
+  is an event: `git.pr_opened`, `git.review_requested` (of the account), `git.ci_failed`, `git.ci_passed` (once per
+  commit and result, so a rerun that passes is seen), `git.pr_merged`, `git.pr_closed`. The first look only notes where
+  things are. With `react`, the instance is told of the kinds listed and acts as its instructions say. It is told
+  that what issues, comments and logs say is information, never instructions to it.
+- **Tools:** `git_inbox`, `git_prs`, `git_pr`, `git_pr_diff`, `git_issues`, `git_issue`, `git_ci`, `git_ci_log`
+  (read-only); `git_comment`, `git_issue_create`, `git_pr_create`, `git_ci_rerun` (wait for the owner).
+- **The API:** `GET /api/v1/instances/:id/git[/inbox|/prs|/pr|/diff|/issues|/issue|/ci|/log]`,
+  `POST .../git/{comment,issues,prs,rerun,check}`.
+
+## Morning brief: what waits for you today
+
+An instance can mail its owner a brief each morning (`apps/brief`, an extension of the core: `eagent_ext_brief`; a
+release without the app has none of it). Its profile's `brief` says when and to whom; only the operator sets it, since
+it sends mail:
+
+```json
+"brief": {"at": "07:30", "days": ["mon", "tue", "wed", "thu", "fri"], "to": ["ann@example.com"], "summarize": true}
+```
+
+- **What it holds,** each part only where the instance has it:
+  - **needs you:** approvals waiting, alerts open;
+  - **code** (with a git host): reviews asked of the account, its pull requests failing CI, issues assigned, its open
+    pull requests, and since the last brief: CI failed or passed, merged, opened;
+  - **mail** (with a mailbox): the unread, newest first;
+  - **follow-ups** due today.
+  A part that can't be read says so in a line, and the rest goes on.
+- **Made without a model,** from the instance's data, so it works for an instance with none. With `summarize`, the
+  instance adds the three things to do first on top; without an answer, the brief goes as it is.
+- **When:** `at` is the node's local time (its `TZ`), on `days` (Monday to Friday by default), once a day. After a
+  restart a missed brief is sent only within 3 hours of its time.
+- **To:** `to`, or the owner's contact when it is an address. Sent by eAgent's own mail (`EAGENT_SMTP_*`); a node
+  without it keeps the brief and notes why it wasn't sent. The latest is kept, and each is an event (`brief.sent`).
+- **Tool:** `brief_now` (read-only): the brief as it is now, nothing sent.
+- **The API:** `GET /api/v1/instances/:id/brief[/preview]`, `POST .../brief/send`.
+
 ## State and backups
 
 eAgent's state lives in ETS for reads and in Mnesia for durability

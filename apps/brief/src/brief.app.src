@@ -1,0 +1,11 @@
+{application, brief, [
+    {description, "An instance's morning brief: what waits for its owner today (approvals, alerts, code, mail, follow-ups), mailed at its time"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    %% its modules (eagent_ext_brief, eagent_brief, brief_handler) run under eAgent's own
+    %% supervisor and router (eagent_ext), started first; eAgent's core never calls into it.
+    %% It reads the git host and mail extensions when they run, and needs neither.
+    {applications, [kernel, stdlib]},
+    {licenses, ["Apache-2.0"]},
+    {env, []}
+]}.

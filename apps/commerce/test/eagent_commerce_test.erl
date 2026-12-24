@@ -27,7 +27,8 @@ commerce_test_() ->
         {"several items from a checkout seller; a rejected purchase shows so", fun items/0},
         {"UCP with AP2: the merchant signs its checkouts, a trusted key closes the mandate", {timeout, 120, fun ap2_ucp/0}},
         {"the overview: what each sells and buys", fun overview/0},
-        {"the terminal: eagent-commerce", fun cli/0},
+        %% runs eagent-commerce (an escript) several times: on a loaded CI runner that passes eunit's 5 s
+        {"the terminal: eagent-commerce", {timeout, 60, fun cli/0}},
         {"a payment whose answer was lost: held across a restart, decided by a person", fun unknown_outcome/0},
         {"the dashboard's commerce page: every instance, a summary; a person changes a price", fun dashboard/0},
         {"the Averato Messenger: a purchase to decide as a card, decided there; no mail", fun averato/0},

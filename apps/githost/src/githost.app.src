@@ -1,0 +1,11 @@
+{application, githost, [
+    {description, "An instance's git host: pull requests, issues, reviews and CI read, what waits for its account, CI logs read down to the failure, the host watched"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    %% its modules (eagent_ext_githost, eagent_githost, githost_gitea, githost_handler) run
+    %% under eAgent's own supervisor and router (eagent_ext), started first; eAgent's core
+    %% never calls into it
+    {applications, [kernel, stdlib, inets, ssl]},
+    {licenses, ["Apache-2.0"]},
+    {env, []}
+]}.

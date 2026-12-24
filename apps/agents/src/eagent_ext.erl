@@ -55,7 +55,7 @@
 -callback extension() -> map().
 
 -define(KEY, {?MODULE, registry}).
--define(DEFAULT, [eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_mail, eagent_ext_sandbox, eagent_ext_ncm]).
+-define(DEFAULT, [eagent_ext_averato, eagent_ext_market, eagent_ext_commerce, eagent_ext_files, eagent_ext_mail, eagent_ext_githost, eagent_ext_brief, eagent_ext_sandbox, eagent_ext_ncm]).
 
 %% The listed extensions, read once (agent_sup, before its children).
 load() ->

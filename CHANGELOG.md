@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.2 (2026-12-24)
+
+**For a developer's day: the git host, its CI, and a morning brief.** An instance follows a Gitea host's pull requests,
+reviews and CI for its account, reads a failed CI job's log down to the lines that matter, and watches for changes.
+Each morning it can mail its owner what waits: approvals and alerts, code, unread mail, follow-ups. Both are extensions
+outside eAgent's core; every write an instance asks for waits for its owner.
+
+- **A git host and its CI** (`apps/githost`, an extension: `eagent_ext_githost`; README, Git host and CI): an
+  instance follows a Gitea host's repositories for the token's account (profile `git`, the operator's; the token only
+  as the name of an environment variable).
+  - **read:** what waits for the account (reviews asked, its pull requests and their CI, issues assigned), pull
+    requests with files, reviews and CI, diffs, issues with comments;
+  - **CI:** checks, runs, jobs and the steps that failed; a job's log read down to the failure lines and its end;
+  - **written:** a comment, an issue, a pull request, failed jobs run again; an instance's wait for its owner
+    (approval kind `git`); no merging;
+  - **watched:** each change an event (`git.pr_opened`, `git.review_requested`, `git.ci_failed`, `git.ci_passed`,
+    `git.pr_merged`, `git.pr_closed`); with `react`, the instance told of the kinds it wants.
+  - Tools `git_inbox`, `git_prs`, `git_pr`, `git_pr_diff`, `git_issues`, `git_issue`, `git_ci`, `git_ci_log`,
+    `git_comment`, `git_issue_create`, `git_pr_create`, `git_ci_rerun`; `/api/v1/instances/:id/git`.
+- **A morning brief** (`apps/brief`, an extension: `eagent_ext_brief`; README, Morning brief): at its time (the node's
+  local time, weekdays by default), an instance mails its owner what waits today: approvals and alerts, code (reviews
+  asked, pull requests failing CI, issues assigned, what changed since the last brief), unread mail, follow-ups due.
+  Made from data, without a model; with `summarize`, the instance adds the three things to do first. Profile `brief`
+  (the operator's), tool `brief_now`, `/api/v1/instances/:id/brief[/preview|/send]`.
+
 ## 0.9.1 (2026-12-24)
 
 **An instance can have a mailbox.** It reads and searches it over IMAP, sends and replies through SMTP, keeps
