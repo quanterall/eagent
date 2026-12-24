@@ -54,6 +54,21 @@ init(Req0, keys) ->
     Req = case {cowboy_req:method(Req0), cowboy_req:binding(key, Req0)} of
         {<<"GET">>, undefined} -> json(200, #{keys => eagent_averato:keys(Id)}, Req0);
         {<<"POST">>, undefined} -> create_key(Id, Req0);
+        %% the operator changes which instances' notifications a key gets
+        {<<"PATCH">>, Key} when is_binary(Key) ->
+            {In, Req1} = case read_body(Req0) of
+                {ok, B, R} -> {case catch jsx:decode(B, [return_maps]) of M when is_map(M) -> M; _ -> #{} end, R};
+                {_, _, R} -> {#{}, R};
+                {too_large, R} -> {#{}, R}
+            end,
+            case notify_for(maps:get(<<"notify_for">>, In, missing)) of
+                {error, Why} -> json(400, #{error => Why}, Req1);
+                {ok, For} ->
+                    case eagent_averato:set_notify_for(Id, Key, For) of
+                        {ok, Info} -> json(200, #{key_info => Info}, Req1);
+                        {error, not_found} -> json(404, #{error => <<"no such key for this instance">>}, Req1)
+                    end
+            end;
         {<<"DELETE">>, Key} when is_binary(Key) ->
             case eagent_averato:revoke_key(Id, Key) of
                 ok -> json(200, #{revoked => Key}, Req0);
@@ -427,14 +442,24 @@ message(#{id := KeyId} = Key, #{<<"id">> := I} = P, Conv, MsgId, Text0, From, Co
     Group = maps:get(members, Ctx, []) =/= [],
     case eagent_averato:seen(KeyId, Conv, MsgId) of
         seen -> json(200, #{replies => []}, Cors, Req);
+        %% the owner's /notify, in their own chat only (eagent_averato: in a group anyone writes)
+        new when not Group ->
+            case eagent_averato:parse_notify(Text0) of
+                not_command -> message1(Key, I, Conv, Text0, Cors, Req);
+                _ ->
+                    Before = eagent_averato:last_seq(KeyId, Conv),
+                    {ok, Answer} = eagent_averato:notify_command(KeyId, Conv, Text0),
+                    _ = eagent_averato:add_reply(KeyId, Conv, Answer),
+                    {Rs, Cur} = eagent_averato:replies(KeyId, Conv, Before, 100),
+                    json(200, #{replies => Rs, cursor => integer_to_binary(Cur)}, Cors, Req)
+            end;
         new when Group ->
             case answers(Ctx) andalso addressed(Text0, P) of
                 true -> message1(Key, I, Conv, in_group(Text0, From, Ctx), Cors, Req);
                 false ->
                     eagent_averato:heard(KeyId, Conv, name_of(From), Text0),
                     json(200, #{replies => []}, Cors, Req)
-            end;
-        new -> message1(Key, I, Conv, Text0, Cors, Req)
+            end
     end.
 
 %% A group message for the agent, with who wrote it and what was said before.
@@ -528,15 +553,29 @@ create_key(Id, Req0) ->
                 _ -> default_person(Req)
             end,
             Notify = maps:get(<<"notify">>, In, true) =/= false,
-            case maps:get(<<"pairing_code">>, In, undefined) of
-                undefined -> new_key(Id, Person, Notify, Req);
-                Code -> pair(Id, Code, Person, Notify, Req)
+            %% the notifications of other instances too (eagent_averato:create_key/4)
+            case notify_for(maps:get(<<"notify_for">>, In, [])) of
+                {error, Why} -> json(400, #{error => Why}, Req);
+                {ok, For} ->
+                    case maps:get(<<"pairing_code">>, In, undefined) of
+                        undefined -> new_key(Id, Person, Notify, #{notify_for => For}, Req);
+                        Code -> pair(Id, Code, Person, Notify, #{notify_for => For}, Req)
+                    end
             end;
         _ -> json(404, #{error => <<"no such instance">>}, Req0)
     end.
 
-pair(Id, Code, Person, Notify, Req) ->
-    case eagent_averato:pair(Id, Code, Person, Notify) of
+%% notify_for: instances (at most 50) that exist, or ["*"]: every instance.
+notify_for([<<"*">>]) -> {ok, [<<"*">>]};
+notify_for(L) when is_list(L), length(L) =< 50 ->
+    case [I || I <- L, not (is_binary(I) andalso element(1, catch device_profiles:get_profile(I)) =:= ok)] of
+        [] -> {ok, L};
+        [Bad | _] -> {error, iolist_to_binary([<<"notify_for: no such instance: ">>, io_lib:format("~0p", [Bad])])}
+    end;
+notify_for(_) -> {error, <<"notify_for is a list of instances (at most 50)">>}.
+
+pair(Id, Code, Person, Notify, Opts, Req) ->
+    case eagent_averato:pair(Id, Code, Person, Notify, Opts) of
         {ok, Info} ->
             json(201, #{paired => Info, agent => Id,
                         note => <<"Paired. The companion (eagent-peer) connects this instance to the phone; "
@@ -545,8 +584,8 @@ pair(Id, Code, Person, Notify, Req) ->
             json(400, #{error => <<"not a pairing code: it looks like AV2-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX">>}, Req)
     end.
 
-new_key(Id, Person, Notify, Req) ->
-            {ok, Key, Info} = eagent_averato:create_key(Id, Person, Notify),
+new_key(Id, Person, Notify, Opts, Req) ->
+            {ok, Key, Info} = eagent_averato:create_key(Id, Person, Notify, Opts),
             json(201, #{key => Key, key_info => Info, agent => Id, service_address => service_address(Req),
                         note => <<"Enter the service address, the agent name and this key in the Averato Messenger "
                                   "(Chats, AI agent). The key is shown only now.">>}, Req).

@@ -31,7 +31,7 @@ enabled() -> os:getenv("EAGENT_SMTP_HOST", "") =/= "".
 event(#{type := <<"approval.requested">>, data := #{kind := <<"commerce">>}}) ->
     ok;
 event(#{type := T} = Event) when T =:= <<"approval.requested">>; T =:= <<"alert.opened">> ->
-    case enabled() of
+    case enabled() andalso eagent_ext:notify_wanted(Event) of
         true -> gen_server:cast(?MODULE, {event, Event});
         false -> ok
     end;

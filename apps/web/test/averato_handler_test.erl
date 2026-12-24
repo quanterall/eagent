@@ -23,6 +23,8 @@ averato_test_() ->
         {"a conversation is its key's only", fun other_key/0},
         {"bad and too long messages", fun bad/0},
         {"the instance's alerts reach the phone", fun notification/0},
+        {"notifications: the owner's chat, the groups the owner turns on there, per alert, the product's filter",
+         {timeout, 30, fun notify_targets/0}},
         {"too many messages: slow down", {timeout, 60, fun limit/0}},
         {"a revoked key no longer works", fun revoked/0},
         {"paired with a phone by its code (version 2)", fun paired/0},
@@ -352,3 +354,75 @@ replies_of(K, Conv) ->
 
 wait_for(_, 0) -> error(timeout);
 wait_for(F, N) -> case F() of true -> ok; false -> timer:sleep(100), wait_for(F, N - 1) end.
+
+%% Where notifications go: the owner's own chat by default; a group only when
+%% the owner turned it on in that chat (a member's /notify in the group is
+%% only a message); one per alert, not per event type; a product's filter.
+notify_targets() ->
+    {201, _, #{<<"key">> := K, <<"key_info">> := #{<<"id">> := KeyId}}} =
+        req(post, "/api/profiles/pump-b/averato-keys", undefined, #{person => <<"Ivan">>}),
+    Base = "/averato-agent/v1/agents/pump-b/messages",
+    {200, _, _} = req(post, Base, K, msg(<<"c-own">>, <<"m1">>, <<"Hi">>)),
+    {200, _, _} = req(post, Base, K, #{type => members, conversation => <<"c-grp">>, group => #{name => <<"Night shift">>},
+                                       members => [#{id => <<"aaaa">>, name => <<"Peter">>}, #{id => <<"bbbb">>, name => <<"Ivan">>}],
+                                       owner => <<"bbbb">>}),
+    Alert = fun(Key) -> eagent_averato:event(#{type => <<"alert.opened">>, instance => <<"pump-b">>, at => 0,
+                                               data => #{key => Key, detail => <<"alert ", Key/binary>>}}),
+                        _ = sys:get_state(eagent_averato) end,
+    Texts = fun(Conv) -> {200, _, #{<<"replies">> := Rs}} =
+                              req(get, Base ++ "?conversation=" ++ binary_to_list(Conv), K, undefined),
+                          [T || #{<<"text">> := T} <- Rs] end,
+    Has = fun(Conv, Word) -> lists:any(fun(T) -> binary:match(T, Word) =/= nomatch end, Texts(Conv)) end,
+    Alert(<<"a1">>),
+    ?assert(Has(<<"c-own">>, <<"alert a1">>)),
+    ?assertNot(Has(<<"c-grp">>, <<"alert a1">>)),
+    ?assertEqual([<<"c-own">>], eagent_averato:notify_targets(KeyId)),
+    %% the owner's chat lists the groups
+    {200, _, #{<<"replies">> := [#{<<"text">> := Status}]}} = req(post, Base, K, msg(<<"c-own">>, <<"m2">>, <<"/notify">>)),
+    ?assertNotEqual(nomatch, binary:match(Status, <<"1. Night shift">>)),
+    %% a member's /notify in the group changes nothing
+    {200, _, #{<<"replies">> := []}} = req(post, Base, K, msg(<<"c-grp">>, <<"g1">>, <<"/notify here on">>)),
+    ?assertEqual([<<"c-own">>], eagent_averato:notify_targets(KeyId)),
+    %% the owner turns the group on, in their own chat
+    {200, _, #{<<"replies">> := [#{<<"text">> := On}]}} = req(post, Base, K, msg(<<"c-own">>, <<"m3">>, <<"/notify group 1 on">>)),
+    ?assertNotEqual(nomatch, binary:match(On, <<"Night shift (notifications on)">>)),
+    Alert(<<"a2">>),
+    ?assert(Has(<<"c-grp">>, <<"alert a2">>)),
+    %% only where it is on: the owner's chat was never turned on, the group is
+    ?assertEqual([<<"c-grp">>], eagent_averato:notify_targets(KeyId)),
+    {200, _, _} = req(post, Base, K, msg(<<"c-own">>, <<"m4">>, <<"/notify here on">>)),
+    ?assertEqual([<<"c-grp">>, <<"c-own">>], eagent_averato:notify_targets(KeyId)),
+    %% another alert is not hidden by the first; the same one again is (5 minutes)
+    Alert(<<"a3">>), Alert(<<"a3">>),
+    ?assertEqual(1, length([T || T <- Texts(<<"c-own">>), binary:match(T, <<"alert a3">>) =/= nomatch])),
+    %% the product's filter
+    meck:new(eagent_ext, [passthrough, no_link]),
+    try
+        meck:expect(eagent_ext, notify_wanted, fun(#{data := #{key := <<"routine">>}}) -> false; (_) -> true end),
+        Alert(<<"routine">>),
+        ?assertNot(Has(<<"c-own">>, <<"alert routine">>))
+    after meck:unload(eagent_ext)
+    end,
+    %% off again: the group's members no longer see them
+    {200, _, _} = req(post, Base, K, msg(<<"c-own">>, <<"m5">>, <<"/notify group night shift off">>)),
+    ?assertEqual([<<"c-own">>], eagent_averato:notify_targets(KeyId)),
+    %% one chat for several instances: a key of pump-a with pump-b's notifications too
+    {201, _, #{<<"key">> := KA, <<"key_info">> := #{<<"notify_for">> := [<<"pump-b">>]}}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{notify_for => [<<"pump-b">>]}),
+    {200, _, _} = req(post, "/averato-agent/v1/agents/pump-a/messages", KA, msg(<<"c-a">>, <<"m1">>, <<"Hi">>)),
+    Alert(<<"from-b">>),
+    {200, _, #{<<"replies">> := RA}} = req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-a", KA, undefined),
+    ?assert(lists:any(fun(#{<<"text">> := T}) -> binary:match(T, <<"alert from-b">>) =/= nomatch end, RA)),
+    {400, _, #{<<"error">> := <<"notify_for: no such instance", _/binary>>}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{notify_for => [<<"nope">>]}),
+    %% every instance ("*"), those made later too; changed on an existing key (PATCH)
+    {201, _, #{<<"key">> := KS, <<"key_info">> := #{<<"id">> := KSId}}} =
+        req(post, "/api/profiles/pump-a/averato-keys", undefined, #{}),
+    {200, _, _} = req(post, "/averato-agent/v1/agents/pump-a/messages", KS, msg(<<"c-s">>, <<"m1">>, <<"Hi">>)),
+    {200, _, #{<<"key_info">> := #{<<"notify_for">> := [<<"*">>]}}} =
+        req(patch, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(KSId), undefined, #{notify_for => [<<"*">>]}),
+    {404, _, _} = req(patch, "/api/profiles/pump-a/averato-keys/avk_nope", undefined, #{notify_for => [<<"*">>]}),
+    {400, _, _} = req(patch, "/api/profiles/pump-a/averato-keys/" ++ binary_to_list(KSId), undefined, #{}),
+    Alert(<<"from-any">>),
+    {200, _, #{<<"replies">> := RS}} = req(get, "/averato-agent/v1/agents/pump-a/messages?conversation=c-s", KS, undefined),
+    ?assert(lists:any(fun(#{<<"text">> := T}) -> binary:match(T, <<"alert from-any">>) =/= nomatch end, RS)).

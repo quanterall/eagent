@@ -23,7 +23,9 @@ TOKEN="core-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 NODE="eagent_core_ci_$$@127.0.0.1"
 B="http://127.0.0.1:$PORT"
 export RELEASE_COOKIE="core-ci-$$"
-sed "s/^-name .*/-name $NODE/" config/vm.args > "$TMP/vm.args"
+# the node's name for eval: replaced, or added (a product's vm.args may have
+# none: Antodon's node runs without distribution)
+{ grep -v -E '^-s?name ' config/vm.args; echo "-name $NODE"; } > "$TMP/vm.args"
 cleanup() { [[ -n "${PID:-}" ]] && kill "$PID" 2>/dev/null; wait "${PID:-}" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 VMARGS_PATH="$TMP/vm.args" AGENTS_PORT="$PORT" AGENTS_API_TOKEN="$TOKEN" AGENTS_DATA_DIR="$TMP/data" \

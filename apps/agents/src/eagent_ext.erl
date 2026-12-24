@@ -2,7 +2,7 @@
 -include_lib("agents/include/agent_logging.hrl").
 -export([load/0, register/1, modules/0]).
 -export([tools/0, tool/1, approval_kind/1, profile_sections/0, routes/0, public_prefixes/0, client_paths/0,
-         children/0, event_handlers/0, notify_channel/1, operator_sections/0, public_tools/0, read_only_tools/0, sign_in/1, v1_paths/0]).
+         children/0, event_handlers/0, notify_channel/1, notify_wanted/1, operator_sections/0, public_tools/0, read_only_tools/0, sign_in/1, v1_paths/0]).
 
 %% eAgent's extension points: what a domain brings to the core, so that the core names
 %% none of them. A domain (commerce, the market, the Averato network, a security
@@ -38,6 +38,10 @@
 %%                    in the emitter's process: keep it short, or hand it on
 %%   notify_channels  [{Channel :: atom(), {M, F}}]: where a follow-up's answer goes when
 %%                    its notify is {Channel, ...}: M:F(Notify, Answer) (eagent_followups)
+%%   notify_filters   [{M, F}]: is an event worth telling the owner (by mail, in the
+%%                    Averato Messenger)? M:F(Event) -> boolean(); every filter must say
+%%                    true. A product with many routine alerts (a blocked attacker each)
+%%                    keeps its owners' phones for what needs them
 %%   sign_in          {M, F}: the sign-in page for a browser without a session, M:F(Req) ->
 %%                    a path, or default (the token's page, /login); the first that answers
 %%   v1_paths         [{Top :: binary(), Internal :: binary()}]: /api/v1/<Top> is the handlers'
@@ -119,6 +123,20 @@ sign_in(Req) ->
                 end, default, [MF || MF <- part(sign_in)]).
 
 v1_paths() -> part(v1_paths).
+
+%% Is the event worth a notification? Every notify filter must say so; a filter that
+%% fails says yes (a lost alert is worse than an extra one).
+-spec notify_wanted(map()) -> boolean().
+notify_wanted(Event) ->
+    lists:all(fun({M, F}) ->
+                  try M:F(Event) of
+                      false -> false;
+                      _ -> true
+                  catch C:E ->
+                      logger:warning("[eagent_ext] notify filter ~s:~s failed: ~0p:~0p", [M, F, C, E]),
+                      true
+                  end
+              end, part(notify_filters)).
 
 %% The handler of a follow-up's notify channel, or none.
 notify_channel(Channel) ->

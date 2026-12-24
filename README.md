@@ -708,8 +708,14 @@ agents.example.com {
 - **A message** runs as a job of the instance, in a conversation of its own, so it keeps its context. An answer
   within 20 seconds comes back at once; a longer one as soon as it's ready. A message sent twice runs once. At most
   30 messages a minute.
-- **Notifications:** the instance's alerts and approval requests come into your latest conversation, unless the key
-  or pairing is quiet (`/averato new Ivan quiet`). With the companion, a closed app is woken.
+- **Notifications:** the instance's alerts and approval requests come into your own chat with the agent, unless the
+  key or pairing is quiet (`/averato new Ivan quiet`). In that chat, `/notify` lists the groups you invited the agent
+  into; `/notify group 2 on` sends them there too (everyone in the group sees them), `/notify here off` stops them in
+  your chat. Only in your own chat: in a group anyone writes, and a member's name is only a name. One per alert in 5
+  minutes, at most 20 a conversation an hour. A product decides which events are worth one (`notify_filters`, its
+  extension). A key or pairing made with `"notify_for": ["pump-b", ...]` (the operator's API) gets those instances'
+  notifications too: one chat for a product with an instance per component; `["*"]`: every instance, those made
+  later too. `PATCH /api/profiles/<id>/averato-keys/<key>` with `{"notify_for": [...]}` changes it. With the companion, a closed app is woken.
 - **Keys and pairings** are listed, and revoked, with `/averato` and on the instance's page. Only a key's hash is
   kept; a pairing's secret is kept for the companion. Conversations are kept 30 days.
 

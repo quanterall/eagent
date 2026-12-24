@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0 (2026-12-24)
+
+**Notifications go where the owner says, and the signer settles in batches.** In their own chat the owner chooses
+which chats get an instance's notifications, one chat can serve several instances, and a product filters which events
+are worth one. `eagent-signer` signs x402's batch-settlement on test networks, and the coding tools record each call.
+
+- **The coding tools record each call** (`code_mcp`): one JSON line in `.eagent/calls.jsonl` under the project's
+  root, when that directory exists (the tool, its arguments cut short, ok, error or crash, and how long it took).
+  Without `.eagent` nothing is written. A coding job's trace had no steps for its tools, so what the model ran was lost.
+- **Messenger notifications go where the owner says.** In their own chat with the agent, the owner turns
+  notifications on for a group they invited it into (`/notify group 2 on`), off for their chat (`/notify here
+  off`), and sees where they go (`/notify`). A group is never turned on from inside it: anyone writes there, and a
+  member's name is only a name. The default stays the owner's latest one-to-one chat. One notice per alert in 5
+  minutes (no longer per event type: a second, different alert was hidden), at most 20 a conversation an hour.
+- **One chat for several instances:** a key or pairing made with `"notify_for": [instances]` gets their
+  notifications too (only through the operator's API, never from a chat).
+- **`"notify_for": ["*"]`:** every instance of the node, those made later too (a product adds instances as it
+  runs: Antodon's critical assets); `PATCH /api/profiles/<id>/averato-keys/<key>` changes an existing key's.
+- **`notify_filters`, an extension point:** a product says which events are worth a notification, by mail and in
+  the Messenger (Antodon: not each attacker it blocks by itself). Every filter must say yes; one that fails says yes.
+
+- **`eagent-signer` signs x402's batch-settlement** (test networks, the x402BatchSettlement contract only):
+  - a `Voucher` on its own channels, which spends only a deposit it signed within its limits;
+  - as a seller's receiver authorizer, a `ClaimBatch`, which moves none of its money, and a `Refund`, which gives a
+    buyer back escrow the seller could still claim, so its amount counts against the per-payment and daily limits.
+
+  The deposit itself, an EIP-3009 `ReceiveWithAuthorization` to the deposit collector, is signed as a transfer,
+  within the limits. Checked with a throwaway key: each signature recovers to the signer's address with
+  `commerce_eip712`, and mainnet or another contract is refused. `docs/commerce-testnet.md`, "x402
+  batch-settlement".
+
 ## 0.8.0 (2026-12-22)
 
 **A product chooses its model, and may run without one.** The Antodon team finished moving their security service

@@ -20,7 +20,7 @@ set -eu
 
 # The release this installer belongs to: it installs that release's source, not whatever main is now (updated
 # with each release; EAGENT_REF=main for the newest).
-RELEASE=v0.8.0
+RELEASE=v0.9.0
 REPO=${EAGENT_REPO:-https://github.com/quanterall/eagent}
 REF=${EAGENT_REF:-$RELEASE}
 DIR=${EAGENT_DIR:-$HOME/eagent}

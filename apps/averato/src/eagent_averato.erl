@@ -30,27 +30,38 @@
 %%                  in the messenger (decide/5), followed through by a
 %%                  follow-up into the conversation
 %%   notifications  the instance's alert.opened and approval.requested events
-%%                  (eagent_events) as a reply in each key's latest
-%%                  conversation, for keys that want them; one per key and
-%%                  event type in 5 minutes
+%%                  (eagent_events) that the product's notify filters let
+%%                  through (eagent_ext:notify_wanted/1), as a reply in each
+%%                  of the key's notification conversations, for keys that
+%%                  want them: those the owner turned on (/notify, in their
+%%                  own chat with the agent: notify_command/3), else the
+%%                  latest one-to-one conversation (else the latest). A group
+%%                  the owner invited the agent into is one only when the
+%%                  owner said so there, in their own chat: in a group,
+%%                  anyone may write, and a member's name is only a name.
+%%                  One per conversation and alert (or event type) in 5
+%%                  minutes, at most 20 per conversation an hour (then one
+%%                  line saying more wait on the dashboard)
 %%
 %% Kept like eagent's other tables (ets_snapshot).
 -module(eagent_averato).
 -behaviour(gen_server).
 
--export([followup_answer/2, start_link/0, create_key/3, revoke_key/2, keys/1, check_key/2,
-         pair/4, pairings/0, parse_code/1, key_for/1,
+-export([followup_answer/2, start_link/0, create_key/3, create_key/4, revoke_key/2, keys/1, check_key/2, set_notify_for/3,
+         pair/4, pair/5, pairings/0, parse_code/1, key_for/1,
          set_members/5, listening/4, heard/4, context/2, add_proposal/3, decide/5, decide/6, analysis_prompt/3,
-         seen/3, add_reply/3, add_frame/3, replies/4, last_seq/2, event/1, answers/1]).
+         seen/3, add_reply/3, add_frame/3, replies/4, last_seq/2, event/1, answers/1,
+         notify_command/3, parse_notify/1, notify_targets/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
--define(KEYS, eagent_averato_keys).        %% {Hash, #{id, instance, person, notify, created_at}}
+-define(KEYS, eagent_averato_keys).        %% {Hash, #{id, instance, person, notify, notify_for, created_at}}
 -define(CONVS, eagent_averato_convs).      %% {{KeyId, Conv}, #{seen, replies, seq, at}}
 -define(KEEP_MS, 30 * 86_400_000).
 -define(MAX_SEEN, 500).
 -define(MAX_REPLIES, 1000).
 -define(MAX_TEXT, 32_000).
 -define(COOLDOWN_MS, 5 * 60_000).
+-define(MAX_NOTICES_HOUR, 20).        %% per conversation
 -define(SAVE_MS, 30_000).
 -define(SWEEP_MS, 3_600_000).
 -define(QUIET_MS, 12_000).            %% after what it heard, this long quiet before it weighs in
@@ -64,8 +75,20 @@ start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 %% A new key for Instance: {ok, Key, Info}. Key is shown to the owner once.
 -spec create_key(binary(), binary(), boolean()) -> {ok, binary(), map()}.
-create_key(Instance, Person, Notify) ->
-    gen_server:call(?MODULE, {create_key, Instance, Person, Notify}).
+create_key(Instance, Person, Notify) -> create_key(Instance, Person, Notify, #{}).
+
+%% Opts: notify_for => [Instance] | [<<"*">>]: other instances whose
+%% notifications this key's conversations get too (a product with one
+%% instance per component gives its owner one chat; "*": every instance of
+%% this node, those made later too). Set only by whoever makes the key (the
+%% operator's API), never from a chat; set_notify_for/3 changes it.
+-spec create_key(binary(), binary(), boolean(), map()) -> {ok, binary(), map()}.
+create_key(Instance, Person, Notify, Opts) ->
+    gen_server:call(?MODULE, {create_key, Instance, Person, Notify, Opts}).
+
+%% A key's or pairing's notify_for, changed (the operator's API).
+-spec set_notify_for(binary(), binary(), [binary()]) -> {ok, map()} | {error, not_found}.
+set_notify_for(Instance, KeyId, For) -> gen_server:call(?MODULE, {notify_for, Instance, KeyId, For}).
 
 -spec revoke_key(binary(), binary()) -> ok | {error, not_found}.
 revoke_key(Instance, KeyId) -> gen_server:call(?MODULE, {revoke, Instance, KeyId}).
@@ -79,9 +102,13 @@ keys(Instance) ->
 %% ("AV2-XXXX-..."): {ok, Info} (the same pairing again: its existing one) |
 %% {error, bad_code}.
 -spec pair(binary(), binary(), binary(), boolean()) -> {ok, map()} | {error, bad_code}.
-pair(Instance, Code, Person, Notify) ->
+pair(Instance, Code, Person, Notify) -> pair(Instance, Code, Person, Notify, #{}).
+
+%% Opts as create_key/4's.
+-spec pair(binary(), binary(), binary(), boolean(), map()) -> {ok, map()} | {error, bad_code}.
+pair(Instance, Code, Person, Notify, Opts) ->
     case parse_code(Code) of
-        {ok, K} -> gen_server:call(?MODULE, {pair, Instance, K, Person, Notify});
+        {ok, K} -> gen_server:call(?MODULE, {pair, Instance, K, Person, Notify, Opts});
         error -> {error, bad_code}
     end.
 
@@ -330,14 +357,87 @@ analysis_prompt(Profile, Ctx, New) ->
 
 %% -- notifications -------------------------------------------------------------------
 
+%% The owner's /notify in their own chat with the agent (Conv: that chat):
+%% {ok, Answer}. A group's conversation is never one (see the top).
+%%   /notify                      where the notifications go, and the groups
+%%   /notify here on|off          this chat
+%%   /notify group <n> on|off     the group numbered n in that list (or named)
+-spec notify_command(binary(), binary(), binary()) -> {ok, binary()}.
+notify_command(KeyId, Conv, Text) -> gen_server:call(?MODULE, {notify_command, KeyId, Conv, parse_notify(Text)}).
+
+%% (pure) status | {here, Bool} | {group, Which, Bool} | {usage} | not_command
+-spec parse_notify(binary()) -> term().
+parse_notify(Text) ->
+    case string:lexemes(string:lowercase(string:trim(Text)), " \t\n") of
+        [<<"/notify">>] -> status;
+        [<<"/notify">>, <<"here">>, OnOff] -> on_off(OnOff, fun(B) -> {here, B} end);
+        [<<"/notify">>, OnOff] when OnOff =:= <<"on">>; OnOff =:= <<"off">> -> on_off(OnOff, fun(B) -> {here, B} end);
+        [<<"/notify">>, <<"group">> | Rest] when length(Rest) >= 2 ->
+            Which = iolist_to_binary(lists:join(<<" ">>, lists:droplast(Rest))),
+            on_off(lists:last(Rest), fun(B) -> {group, Which, B} end);
+        [<<"/notify">> | _] -> usage;
+        _ -> not_command
+    end.
+
+on_off(<<"on">>, F) -> F(true);
+on_off(<<"off">>, F) -> F(false);
+on_off(_, _) -> usage.
+
+%% The conversations a key's notifications go to.
+-spec notify_targets(binary()) -> [binary()].
+notify_targets(KeyId) ->
+    Convs = [{Conv, C} || {{K, Conv}, C} <- tab(?CONVS), K =:= KeyId],
+    case [Conv || {Conv, #{notify := true}} <- Convs] of
+        [_ | _] = On -> lists:sort(On);
+        [] ->
+            Free = [{maps:get(at, C, 0), Conv, maps:get(members, C, []) =:= []}
+                    || {Conv, C} <- Convs, maps:get(notify, C, unset) =/= false],
+            case {lists:sort([{At, Cv} || {At, Cv, true} <- Free]), lists:sort([{At, Cv} || {At, Cv, _} <- Free])} of
+                {[_ | _] = Direct, _} -> [element(2, lists:last(Direct))];
+                {[], [_ | _] = Any} -> [element(2, lists:last(Any))];
+                _ -> []
+            end
+    end.
+
+groups(KeyId) ->
+    lists:sort([{group_name(C), Conv} || {{K, Conv}, C} <- tab(?CONVS), K =:= KeyId, maps:get(members, C, []) =/= []]).
+
+group_name(C) ->
+    case maps:get(group, C, #{}) of
+        #{<<"name">> := N} when is_binary(N), N =/= <<>> -> N;
+        _ -> <<"a group">>
+    end.
+
+notify_status(KeyId) ->
+    Targets = notify_targets(KeyId),
+    Gs = groups(KeyId),
+    Here = [Cv || {{K, Cv}, C} <- tab(?CONVS), K =:= KeyId, maps:get(members, C, []) =:= [], lists:member(Cv, Targets)],
+    iolist_to_binary(
+      [case Here of [] -> <<"Notifications don't come to this chat.">>; _ -> <<"Notifications come to this chat.">> end,
+       case Gs of
+           [] -> <<" I'm in no group yet.">>;
+           _ -> [<<"\n\nGroups I'm in:">>,
+                 [[<<"\n">>, integer_to_binary(I), <<". ">>, N, case lists:member(Cv, Targets) of
+                                                                    true -> <<" (notifications on)">>; false -> <<>> end]
+                  || {I, {N, Cv}} <- lists:zip(lists:seq(1, length(Gs)), Gs)]]
+       end,
+       <<"\n\n/notify here on|off, /notify group <number> on|off. Everyone in a group sees what is sent there.">>]).
+
+notify_for(#{notify_for := [_ | _] = L}, Info) -> Info#{notify_for => lists:usort(L)};
+notify_for(_, Info) -> Info.
+
+set_conv_notify(KeyId, Conv, B) ->
+    C = conv(KeyId, Conv),
+    ets:insert(?CONVS, {{KeyId, Conv}, C#{notify => B}}).
+
 %% An event happened (eagent_events): tell the instance's keys that want it.
 -spec event(map()) -> ok.
 event(#{type := <<"approval.requested">>, data := #{kind := <<"proposal">>}}) ->
     ok;                                   %% the agent's own proposal: its card in the chat is the notice
 event(#{type := T} = E) when T =:= <<"alert.opened">>; T =:= <<"approval.requested">> ->
-    case whereis(?MODULE) of
-        undefined -> ok;
-        _ -> gen_server:cast(?MODULE, {event, E})
+    case whereis(?MODULE) =/= undefined andalso eagent_ext:notify_wanted(E) of
+        false -> ok;
+        true -> gen_server:cast(?MODULE, {event, E})
     end;
 %% commerce (eagent_commerce): only in the messenger, never by mail. A payment whose
 %% answer was lost, on either side, waits for a person.
@@ -359,22 +459,30 @@ init([]) ->
     erlang:send_after(?SWEEP_MS, self(), sweep),
     {ok, #{dir => Dir, dirty => false, last => #{}, timers => #{}, analysing => #{}}}.
 
-handle_call({create_key, I, Person, Notify}, _From, S) ->
+handle_call({create_key, I, Person, Notify, Opts}, _From, S) ->
     Key = <<"ak_", (binary:encode_hex(crypto:strong_rand_bytes(24), lowercase))/binary>>,
-    Info = #{id => <<"avk_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
-             instance => I, person => Person, notify => Notify, created_at => now_ms()},
+    Info = notify_for(Opts, #{id => <<"avk_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
+                              instance => I, person => Person, notify => Notify, created_at => now_ms()}),
     ets:insert(?KEYS, {hash(Key), Info#{hash => hash(Key)}}),
     {reply, {ok, Key, Info}, dirty(S)};
-handle_call({pair, I, K, Person, Notify}, _From, S) ->
+handle_call({pair, I, K, Person, Notify, Opts}, _From, S) ->
     Key = key_for(K),
     case ets:lookup(?KEYS, hash(Key)) of
         [{_, #{instance := I} = Info}] -> {reply, {ok, maps:without([hash, secret], Info)}, S};
         [{_, _}] -> {reply, {error, bad_code}, S};          %% this code is another instance's
         [] ->
-            Info = #{id => <<"avp_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
-                     instance => I, person => Person, notify => Notify, created_at => now_ms(), kind => peer},
+            Info = notify_for(Opts, #{id => <<"avp_", (binary:encode_hex(crypto:strong_rand_bytes(6), lowercase))/binary>>,
+                                      instance => I, person => Person, notify => Notify, created_at => now_ms(), kind => peer}),
             ets:insert(?KEYS, {hash(Key), Info#{hash => hash(Key), secret => K}}),
             {reply, {ok, Info}, dirty(S)}
+    end;
+handle_call({notify_for, I, KeyId, For}, _From, S) ->
+    case [{H, K} || {H, #{id := Id, instance := In} = K} <- ets:tab2list(?KEYS), Id =:= KeyId, In =:= I] of
+        [{H, K}] ->
+            K1 = notify_for(#{notify_for => For}, maps:remove(notify_for, K)),
+            ets:insert(?KEYS, {H, K1}),
+            {reply, {ok, maps:without([hash, secret], K1)}, dirty(S)};
+        [] -> {reply, {error, not_found}, S}
     end;
 handle_call({revoke, I, KeyId}, _From, S) ->
     case [H || {H, #{id := Id, instance := In}} <- ets:tab2list(?KEYS), Id =:= KeyId, In =:= I] of
@@ -384,6 +492,29 @@ handle_call({revoke, I, KeyId}, _From, S) ->
             {reply, ok, dirty(S)};
         [] -> {reply, {error, not_found}, S}
     end;
+handle_call({notify_command, KeyId, Conv, Cmd}, _From, S) ->
+    Answer = case Cmd of
+        status -> notify_status(KeyId);
+        {here, B} ->
+            set_conv_notify(KeyId, Conv, B),
+            <<(case B of true -> <<"Notifications on for this chat. ">>; false -> <<"Notifications off for this chat. ">> end)/binary,
+              (notify_status(KeyId))/binary>>;
+        {group, Which, B} ->
+            Gs = groups(KeyId),
+            Pick = case catch binary_to_integer(Which) of
+                N when is_integer(N), N >= 1, N =< length(Gs) -> [element(2, lists:nth(N, Gs))];
+                _ -> [Cv || {Name, Cv} <- Gs, string:lowercase(Name) =:= Which]
+            end,
+            case Pick of
+                [Cv] ->
+                    set_conv_notify(KeyId, Cv, B),
+                    logger:notice("[averato] ~s: notifications ~s for a group", [KeyId, case B of true -> "on"; false -> "off" end]),
+                    notify_status(KeyId);
+                _ -> <<"I don't know that group. ", (notify_status(KeyId))/binary>>
+            end;
+        _ -> <<"/notify shows where notifications go; /notify here on|off; /notify group <number> on|off.">>
+    end,
+    {reply, {ok, Answer}, dirty(S)};
 handle_call({members, KeyId, Conv, Group, Members, Owner}, _From, S) ->
     C = conv(KeyId, Conv),
     ets:insert(?CONVS, {{KeyId, Conv}, C#{group => Group, members => Members, owner => Owner, at => now_ms()}}),
@@ -420,21 +551,25 @@ handle_cast({analysed, Key}, #{analysing := A} = S) ->
     {noreply, S#{analysing := maps:remove(Key, A)}};
 handle_cast({event, #{type := T, instance := I} = E}, #{last := Last} = S) ->
     Now = now_ms(),
-    Keys = [K || {_, #{instance := In, notify := true} = K} <- ets:tab2list(?KEYS), In =:= I],
-    S1 = lists:foldl(fun(#{id := KeyId}, Acc = #{last := L}) ->
-                 %% a commerce request is a card to decide, each its own (no cooldown hides one)
-                 {Cool, Extra} = case E of
-                     #{type := <<"approval.requested">>, data := #{kind := <<"commerce">>, id := ApprId}} ->
-                         {{KeyId, ApprId}, #{kind => proposal, proposal => ApprId}};
-                     _ -> {{KeyId, T}, #{}}
-                 end,
-                 case {Now - maps:get(Cool, L, 0) >= ?COOLDOWN_MS, latest_conv(KeyId)} of
-                     {true, {ok, Conv}} ->
-                         {_, Acc1} = put_reply(KeyId, Conv, notice(E), Extra, Acc),
-                         Acc1#{last := (maps:get(last, Acc1))#{Cool => Now}};
-                     _ -> Acc
-                 end
-             end, S#{last := Last}, Keys),
+    Keys = [K || {_, #{instance := In, notify := true} = K} <- ets:tab2list(?KEYS),
+                 In =:= I orelse lists:member(I, maps:get(notify_for, K, [])) orelse maps:get(notify_for, K, []) =:= [<<"*">>]],
+    %% a commerce request is a card to decide, each its own (no cooldown hides one);
+    %% an alert, per alert: a second, different one is not hidden by the first
+    {What, Extra} = case E of
+        #{type := <<"approval.requested">>, data := #{kind := <<"commerce">>, id := ApprId}} ->
+            {ApprId, #{kind => proposal, proposal => ApprId}};
+        #{type := <<"alert.opened">>, data := #{key := AK}} -> {{T, AK}, #{}};
+        _ -> {T, #{}}
+    end,
+    S1 = lists:foldl(fun(#{id := KeyId}, Acc0) ->
+                 lists:foldl(fun(Conv, Acc = #{last := L}) ->
+                     Cool = {KeyId, Conv, What},
+                     case Now - maps:get(Cool, L, 0) >= ?COOLDOWN_MS of
+                         false -> Acc;
+                         true -> notice_to(KeyId, Conv, E, Extra, Now, Acc#{last := L#{Cool => Now}})
+                     end
+                 end, Acc0, notify_targets(KeyId))
+             end, S#{last := prune_last(Last, Now)}, Keys),
     {noreply, S1};
 handle_cast(_, S) -> {noreply, S}.
 
@@ -465,6 +600,30 @@ handle_info(_, S) -> {noreply, S}.
 terminate(_, S) -> _ = save(S), ok.
 
 %% -- helpers ------------------------------------------------------------------------------
+
+%% The cooldowns still running, and the notices of the last hour.
+prune_last(Last, Now) ->
+    maps:filtermap(fun({sent, _, _}, Ats) when is_list(Ats) ->
+                           case [A || A <- Ats, A > Now - 3_600_000] of [] -> false; Keep -> {true, Keep} end;
+                      (_, At) when is_integer(At) -> At > Now - ?COOLDOWN_MS;
+                      (_, _) -> false
+                   end, Last).
+
+%% A notice into a conversation, within its hourly cap: past it, one line
+%% that more wait on the dashboard, then nothing until the hour has room.
+notice_to(KeyId, Conv, E, Extra, Now, S) ->
+    Sent = [At || At <- maps:get({sent, KeyId, Conv}, maps:get(last, S), []), At > Now - 3_600_000],
+    Last = maps:get(last, S),
+    case length(Sent) of
+        N when N < ?MAX_NOTICES_HOUR ->
+            {_, S1} = put_reply(KeyId, Conv, notice(E), Extra, S),
+            S1#{last := (maps:get(last, S1))#{{sent, KeyId, Conv} => [Now | Sent]}};
+        ?MAX_NOTICES_HOUR ->
+            {_, S1} = put_reply(KeyId, Conv, iolist_to_binary([<<"More notifications this hour wait on the dashboard (">>,
+                                                               dashboard(), <<").">>]), #{}, S),
+            S1#{last := (maps:get(last, S1))#{{sent, KeyId, Conv} => [Now | Sent]}};
+        _ -> S#{last := Last}
+    end.
 
 put_reply(KeyId, Conv, Text, S) -> put_reply(KeyId, Conv, Text, #{}, S).
 
@@ -530,12 +689,6 @@ conv(KeyId, Conv) ->
     case ets:lookup(?CONVS, {KeyId, Conv}) of
         [{_, C}] -> C;
         [] -> #{seen => [], replies => [], seq => 0, at => now_ms()}
-    end.
-
-latest_conv(KeyId) ->
-    case lists:sort([{At, Conv} || {{K, Conv}, #{at := At}} <- ets:tab2list(?CONVS), K =:= KeyId]) of
-        [] -> none;
-        L -> {ok, element(2, lists:last(L))}
     end.
 
 %% A notification's text: the same words as the owner's mail (eagent_notify).

@@ -49,8 +49,7 @@ qok(Path, Qs) ->
 http_test_() ->
     {setup, fun setup/0, fun cleanup/1,
      fun(_) -> [fun scoped/0, fun profile_rules/0, fun attribution/0, fun v1/0, fun metrics/0,
-                     fun push_and_timeline/0, fun team_view/0, fun home_signin/0, fun login_page/0, fun gitea_sign_in/0,
-                     fun files_api/0] end}.
+                     fun push_and_timeline/0, fun team_view/0, fun home_signin/0, fun login_page/0, fun gitea_sign_in/0] end}.
 
 setup() ->
     os:putenv("AGENTS_API_TOKEN", ?MASTER),
@@ -68,8 +67,7 @@ setup() ->
                      fun device_profiles:start_link/0, fun eagent_approvals:start_link/0,
                      fun eagent_client_urls:start_link/0, fun eagent_events:start_link/0,
                      fun eagent_webhooks:start_link/0, fun eagent_stats:start_link/0,
-                     fun eagent_monitor:start_link/0, fun eagent_sessions:start_link/0,
-                     fun eagent_files:start_link/0]],
+                     fun eagent_monitor:start_link/0, fun eagent_sessions:start_link/0]],
     ok = nova_auth:init_token(),
     %% the service's routes and middlewares (nova_frontend_sup)
     Dispatch = cowboy_router:compile(eagent_router:dispatch()),
@@ -310,44 +308,3 @@ req(Token, Method, Path, Body) ->
     end,
     {ok, {{_, Status, _}, _, Resp}} = httpc:request(Method, R, [], [{body_format, binary}]),
     {Status, case Resp of <<>> -> #{}; _ -> try jsx:decode(Resp, [return_maps]) catch _:_ -> #{} end end}.
-
-%% an instance's files over the API; where they may be is the operator's
-files_api() ->
-    Root = filename:join(filename:dirname(os:getenv("AGENTS_PROFILES_DIR")), "files-root"),
-    ok = filelib:ensure_dir(filename:join([Root, "in", "x"])),
-    ok = file:write_file(filename:join([Root, "in", "r.csv"]), <<"1,2\n">>),
-    ok = file:write_file(filename:join([Root, "in", "p.png"]), <<"png">>),
-    Files = #{<<"roots">> => [#{<<"name">> => <<"site">>, <<"path">> => list_to_binary(Root)}]},
-    {200, _} = req(?MASTER, put, "/api/profiles/tu-files", #{name => <<"Files">>, files => Files}),
-    %% a client saving its instance's profile cannot change where its files are
-    {200, #{<<"profile">> := #{<<"files">> := Files}}} =
-        req(?CLIENT, put, "/api/profiles/tu-files", #{name => <<"Files">>,
-                                                     files => #{<<"roots">> => [#{<<"name">> => <<"all">>, <<"path">> => <<"/">>}]}}),
-    {200, #{<<"roots">> := [#{<<"name">> := <<"site">>}]}} = req(?CLIENT, get, "/api/v1/instances/tu-files/files"),
-    {200, #{<<"entries">> := [_, _]}} = req(?CLIENT, get, "/api/v1/instances/tu-files/files/list?path=site/in&sort=size"),
-    {400, #{<<"error">> := <<"no root named all", _/binary>>}} = req(?CLIENT, get, "/api/v1/instances/tu-files/files/list?path=all/etc"),
-    {200, #{<<"moves">> := [_, _]}} = req(?CLIENT, post, "/api/v1/instances/tu-files/files/plan", #{path => <<"site/in">>, by => <<"type">>}),
-    {200, #{<<"moved">> := 2}} = req(?CLIENT, post, "/api/v1/instances/tu-files/files/organize", #{path => <<"site/in">>, by => <<"type">>}),
-    ?assert(filelib:is_regular(filename:join([Root, "in", "documents", "r.csv"]))),
-    {201, #{<<"name">> := Ar}} = req(?CLIENT, post, "/api/v1/instances/tu-files/files/archives", #{paths => [<<"site/in">>]}),
-    {400, #{<<"error">> := <<"no destination named", _/binary>>}} =
-        req(?CLIENT, post, "/api/v1/instances/tu-files/files/send", #{archive => Ar, destination => <<"x">>}),
-    %% the terminal: eagent-files, with the client's token
-    Cli = fun(Args) ->
-              os:cmd(lists:flatten(io_lib:format(
-                  "HOME=/nonexistent EAGENT_URL=http://127.0.0.1:~b EAGENT_TOKEN_FILE=/nonexistent EAGENT_TOKEN=~s NO_COLOR=1 "
-                  "~s/tools/cli/eagent-files -i tu-files ~s 2>&1; echo \"<exit $?>\"",
-                  [ranch:get_port(?L), ?CLIENT, element(2, file:get_cwd()), Args])))
-          end,
-    Ls = Cli("ls site/in"),
-    ?assertNotEqual(nomatch, string:find(Ls, "documents/")),
-    ?assertNotEqual(nomatch, string:find(Ls, "<exit 0>")),
-    ?assertNotEqual(nomatch, string:find(Cli("overview"), Ar)),
-    Made = Cli("archive site/in/documents --name docs --zip"),
-    ?assertNotEqual(nomatch, string:find(Made, "site/archives/docs-")),
-    ?assertNotEqual(nomatch, string:find(Cli("plan site/in sideways"), "<exit 2>")),
-    Refused = Cli("send " ++ binary_to_list(Ar) ++ " nowhere"),
-    ?assertNotEqual(nomatch, string:find(Refused, "no destination named nowhere")),
-    ?assertNotEqual(nomatch, string:find(Refused, "<exit 1>")),
-    {404, _} = req(?MASTER, get, "/api/v1/instances/nobody/files"),
-    {403, _} = req(?CLIENT, get, "/api/v1/instances/ex-ours/files").

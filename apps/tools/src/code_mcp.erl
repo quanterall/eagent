@@ -28,6 +28,9 @@
 %% answers with what matters: the exit status and the output's error lines
 %% and tail, not the whole log.
 %%
+%% Each call is recorded, one JSON line in .eagent/calls.jsonl, when the root has an
+%% .eagent directory (log_call/5).
+%%
 %% Writes are not marked read-only (readOnlyHint false): eagent runs them
 %% only for an instance whose profile allows writes ("mcp_writes").
 -module(code_mcp).
@@ -42,6 +45,7 @@
 -define(MAX_MATCHES, 200).
 -define(TEST_TIMEOUT_S, 900).
 -define(EVAL_TIMEOUT_S, 30).
+-define(LOG_ARG, 120).
 -define(RUN_TIMEOUT_S, 900).
 -define(OUT_TAIL, 60).
 
@@ -91,7 +95,11 @@ handle(#{<<"id">> := Id} = M, St) ->
         <<"tools/call">> ->
             Name = maps:get(<<"name">>, Params, <<>>),
             Args = maps:get(<<"arguments">>, Params, #{}),
-            case catch call(Name, Args, St) of
+            T0 = erlang:monotonic_time(millisecond),
+            R = catch call(Name, Args, St),
+            log_call(St, Name, Args, case R of {ok, _} -> ok; {error, _} -> error; _ -> crash end,
+                     erlang:monotonic_time(millisecond) - T0),
+            case R of
                 {ok, Text} -> ok(Id, #{<<"content">> => [text(Text)]});
                 {error, Why} -> ok(Id, #{<<"content">> => [text(Why)], <<"isError">> => true});
                 {'EXIT', Crash} ->
@@ -105,6 +113,36 @@ handle(_Notification, _St) ->
     none.
 
 ok(Id, Result) -> #{<<"jsonrpc">> => <<"2.0">>, <<"id">> => Id, <<"result">> => Result}.
+
+%% Each call, one JSON line in .eagent/calls.jsonl under the root, when that directory
+%% exists (a caller that wants the record makes it; nothing is written otherwise): the
+%% tool, its arguments cut to ?LOG_ARG characters, ok | error | crash, and how long it
+%% took. What a coding model did is otherwise lost: its job's trace has no steps for an
+%% MCP task's tools (L2's round 8b: whether the developer ever ran eval or test could not
+%% be told).
+log_call(#{root := Root}, Name, Args, Status, Ms) ->
+    Dir = filename:join(Root, ".eagent"),
+    case filelib:is_dir(Dir) of
+        false -> ok;
+        true ->
+            Line = #{<<"at">> => erlang:system_time(millisecond), <<"tool">> => Name, <<"status">> => Status,
+                     <<"ms">> => Ms, <<"args">> => maps:map(fun(_, V) -> log_arg(V) end, args_map(Args))},
+            _ = catch file:write_file(filename:join(Dir, "calls.jsonl"), [json:encode(Line), $\n], [append]),
+            ok
+    end;
+log_call(_, _, _, _, _) -> ok.
+
+args_map(A) when is_map(A) -> A;
+args_map(_) -> #{}.
+
+log_arg(V) when is_binary(V) ->
+    B = valid_utf8(V),
+    case string:length(B) > ?LOG_ARG of
+        true -> <<(unicode:characters_to_binary(string:slice(B, 0, ?LOG_ARG)))/binary, "...">>;
+        false -> B
+    end;
+log_arg(V) when is_number(V); is_boolean(V) -> V;
+log_arg(V) -> log_arg(unicode:characters_to_binary(io_lib:format("~0tp", [V]))).
 text(T) -> #{<<"type">> => <<"text">>, <<"text">> => unicode:characters_to_binary(T)}.
 
 %% ---------------------------------------------------------------- tools

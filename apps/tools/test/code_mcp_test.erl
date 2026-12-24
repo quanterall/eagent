@@ -260,3 +260,30 @@ otp_doc(St) ->
     ?assertMatch({error, _}, code_mcp:call(<<"otp_doc">>, #{<<"module">> => <<"no_such_module_x">>}, St)),
     ?assertMatch({error, _}, catch code_mcp:call(<<"otp_doc">>, #{<<"module">> => <<"../etc">>}, St)),
     ?assertMatch({ok, _}, code_mcp:call(<<"otp_doc">>, #{<<"module">> => <<"lists">>, <<"function">> => <<"nope">>}, St)).
+
+%% Each call is a line of .eagent/calls.jsonl when the root has .eagent: the tool, its
+%% arguments cut short, its status. Without .eagent nothing is written. (L2's round 8b:
+%% whether the developer ever ran eval or test could not be told.)
+call_log_test() ->
+    St = setup(),
+    #{root := Root} = St,
+    try
+        Call = fun(N, A) -> code_mcp:handle(#{<<"id">> => 1, <<"method">> => <<"tools/call">>,
+                                              <<"params">> => #{<<"name">> => N, <<"arguments">> => A}}, St) end,
+        _ = Call(<<"read">>, #{<<"path">> => <<"src/a.erl">>}),
+        _ = Call(<<"read">>, #{}),
+        _ = Call(<<"write">>, #{<<"path">> => <<"src/b.txt">>, <<"content">> => binary:copy(<<"x">>, 500)}),
+        {ok, B} = file:read_file(filename:join([Root, ".eagent", "calls.jsonl"])),
+        [R1, R2, R3] = [json:decode(L) || L <- binary:split(B, <<"\n">>, [global, trim_all])],
+        ?assertMatch(#{<<"tool">> := <<"read">>, <<"status">> := <<"ok">>, <<"args">> := #{<<"path">> := <<"src/a.erl">>},
+                       <<"ms">> := _, <<"at">> := _}, R1),
+        ?assertMatch(#{<<"tool">> := <<"read">>, <<"status">> := <<"error">>}, R2),
+        #{<<"args">> := #{<<"content">> := C}} = R3,
+        ?assertEqual(123, byte_size(C)),
+        %% no .eagent, no record
+        os:cmd("rm -rf " ++ filename:join(Root, ".eagent")),
+        _ = Call(<<"read">>, #{<<"path">> => <<"src/a.erl">>}),
+        ?assertNot(filelib:is_dir(filename:join(Root, ".eagent")))
+    after
+        cleanup(St)
+    end.

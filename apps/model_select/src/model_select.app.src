@@ -7,7 +7,7 @@
 %% (VLLM_*), or the product's policy's.
 {application, model_select,
  [{description, "Model selection, local runtimes and cost tracking: eAgent's own choice of a model"},
-  {vsn, "0.8.0"},
+  {vsn, "0.9.0"},
   {registered, [model_select_sup, hardware_detector, local_runtime_manager, model_selection_strategy,
                 llm_selector, cost_tracker, realtime_pricing]},
   {mod, {model_select_app, []}},

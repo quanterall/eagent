@@ -125,6 +125,22 @@ A person refunds a sale on the Commerce page (Sales, Refund…) or with
 The transfer goes to the address that paid, settled by the facilitator, which pays the gas. Without a refund signer,
 send it yourself and record it: `{"reason": "…", "transaction": "0x…"}`.
 
+## x402 batch-settlement
+
+`eagent-signer` also signs for x402's batch-settlement scheme, at the x402BatchSettlement contract
+(`0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003`), on a test network only. commerce-swarm-eagents (eSE's commerce) uses
+this from both sides, and its `tools/x402-testnet-batch` runs a channel on Base Sepolia through these signers.
+- **As a buyer:** its deposit into a channel is an EIP-3009 `ReceiveWithAuthorization` to the deposit collector
+  (`0x4020806089470a89826cB9fB1f4059150b550004`), signed as a transfer, within the per-payment and daily limits. With
+  `--payee`, list the collector. Each payment after it is a `Voucher`: a cumulative ceiling on one of its own
+  channels, which moves only what it deposited.
+- **As a seller's receiver authorizer:** a `ClaimBatch` (the channels' vouchers claimed, each for its channel's own
+  receiver) moves none of its money. A `Refund` gives a buyer back escrow the seller could still claim, so its amount
+  counts against the per-payment and daily limits, as a transfer's does.
+
+Refused, as always: another account, a network that is not a test network, and, here, any contract other than
+x402BatchSettlement.
+
 ## What keeps it safe
 
 | | |

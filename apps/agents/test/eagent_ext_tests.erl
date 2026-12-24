@@ -17,11 +17,12 @@ ext_test_() ->
       fun a_domain_registers_itself/0, fun one_not_in_the_release_is_skipped/0]}.
 
 %% No extension: no market or commerce tool, route, public path, approval kind,
-%% profile section or process.
+%% profile section or process; every event is worth a notification.
 no_domain_in_a_core_release() ->
     application:set_env(agents, extensions, []),
     ok = eagent_ext:load(),
     ?assertEqual([], eagent_ext:modules()),
+    ?assert(eagent_ext:notify_wanted(#{type => <<"alert.opened">>, data => #{key => <<"routine">>}})),
     [?assertEqual([], eagent_ext:F()) || F <- [tools, routes, public_prefixes, client_paths, children,
                                                 profile_sections]],
     ?assertEqual(none, eagent_ext:approval_kind(<<"commerce">>)),
@@ -74,6 +75,9 @@ a_domain_registers_itself() ->
     ?assertEqual([<<"ext_echo">>], eagent_ext:read_only_tools()),
     ?assert(fast_path:read_only(#{<<"tool">> => <<"ext_echo">>})),
     ?assertEqual(<<"/auth/owner/">>, eagent_ext:sign_in(#{})),
+    %% its notify filters: every one must say yes; a failing one says yes
+    ?assertNot(eagent_ext:notify_wanted(#{type => <<"alert.opened">>, data => #{key => <<"routine">>}})),
+    ?assert(eagent_ext:notify_wanted(#{type => <<"alert.opened">>, data => #{key => <<"intruder">>}})),
     ?assertEqual({ok, <<"/api/ext/findings/f1">>}, eagent_api_v1:internal(<<"/api/v1/findings/f1">>)).
 
 %% A listed module whose app the release leaves out: skipped, the rest loaded.

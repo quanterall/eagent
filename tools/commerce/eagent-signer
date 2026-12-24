@@ -4,7 +4,9 @@
 %% eagent-signer: the wallet an eagent instance buys through, on a test
 %% network: it holds a test key (eagent holds none) and signs EIP-3009
 %% transfers (and x402 upto's Permit2 transfers, counted at their most; MPP
-%% session vouchers, which spend only a deposit it signed) for
+%% session vouchers, which spend only a deposit it signed; x402 batch-settlement's
+%% vouchers, likewise, and, as a seller's receiver authorizer, its claim batches, which
+%% move none of its money, and its refunds, counted against the limits) for
 %% commerce_signer_http (POST /typed_data), within its own
 %% limits, whatever eagent asks. On 127.0.0.1 only.
 %%
@@ -31,6 +33,7 @@
 -define(TEST_USDC, [{84532, <<"0x036cbd53842c5426634e7929541ec2318f3dcf7e">>}]).
 -define(PERMIT2, <<"0x000000000022d473030f116ddee9f6b43ac78ba3">>).
 -define(UPTO_PROXY, <<"0x4020a4f3b7b90cca423b9fabcc0ce57c6c240002">>).
+-define(BATCH_SETTLEMENT, <<"0x4020074e9df2ce1dee5a9c1b5c3f541d02a10003">>).   %% x402BatchSettlement
 
 main(["new-avera-key", File]) ->
     Here = filename:dirname(filename:absname(escript:script_name())),
@@ -116,6 +119,54 @@ sign(#{<<"account">> := Acc, <<"typed_data">> := #{<<"primaryType">> := <<"Vouch
             io:format("signed: a voucher for ~s~n", [maps:get(<<"cumulativeAmount">>, maps:get(<<"message">>, TD))]),
             {200, #{<<"signature">> => wallet:sign_typed_data(maps:get(priv, S), TD)}, S};
         false -> {403, #{<<"error">> => <<"not this signer's account, or not a test network">>}, S}
+    end;
+%% x402 batch-settlement, at the x402BatchSettlement contract, on a test chain only:
+%% - a Voucher (a cumulative ceiling on one of this account's channels): it moves only what
+%%   this account deposited, and the deposit (an EIP-3009 ReceiveWithAuthorization to the
+%%   deposit collector) was signed within the limits, as a transfer;
+%% - a ClaimBatch, as a seller's receiver authorizer: the channels' vouchers claimed, each
+%%   for the receiver fixed in its channel and up to what its buyer signed; it moves none of
+%%   this account's money;
+%% - a Refund, as a seller's receiver authorizer: a buyer given back escrow this seller could
+%%   still claim, so its amount counts against the limits, as a transfer's does (the money
+%%   goes to the channel's payer: no payees)
+sign(#{<<"account">> := Acc, <<"typed_data">> := #{<<"primaryType">> := Kind,
+                                                   <<"domain">> := #{<<"name">> := <<"x402 Batch Settlement">>,
+                                                                     <<"chainId">> := Chain,
+                                                                     <<"verifyingContract">> := Contract}} = TD},
+     #{me := Me} = S) when Kind =:= <<"Voucher">>; Kind =:= <<"ClaimBatch">>; Kind =:= <<"Refund">> ->
+    case string:lowercase(Acc) =:= Me andalso lists:keymember(Chain, 1, ?TEST_USDC)
+         andalso string:lowercase(Contract) =:= ?BATCH_SETTLEMENT of
+        false -> {403, #{<<"error">> => <<"not this signer's account, not a test network, or not the x402BatchSettlement contract">>}, S};
+        true ->
+            M = maps:get(<<"message">>, TD),
+            case Kind of
+                <<"Refund">> ->
+                    Value = binary_to_integer(maps:get(<<"amount">>, M)),
+                    Day = calendar:date_to_gregorian_days(date()),
+                    Spent = maps:get(Day, maps:get(spent, S), 0),
+                    if
+                        Value < 0 ->
+                            {400, #{<<"error">> => <<"a refund's amount is a whole number >= 0">>}, S};
+                        Value > map_get(max_payment, S) ->
+                            io:format("refused: above the limit a payment (a channel refund of ~b)~n", [Value]),
+                            {403, #{<<"error">> => <<"above the limit a payment">>}, S};
+                        Spent + Value > map_get(max_day, S) ->
+                            io:format("refused: above the limit a day (a channel refund of ~b)~n", [Value]),
+                            {403, #{<<"error">> => <<"above the limit a day">>}, S};
+                        true ->
+                            io:format("signed: a channel refund of ~b, as receiver authorizer (today ~b)~n", [Value, Spent + Value]),
+                            {200, #{<<"signature">> => wallet:sign_typed_data(maps:get(priv, S), TD)},
+                             S#{spent := (maps:get(spent, S))#{Day => Spent + Value}}}
+                    end;
+                _ ->
+                    io:format("signed: ~s~n", [case Kind of
+                                                    <<"Voucher">> -> ["a batch-settlement voucher for ", maps:get(<<"maxClaimableAmount">>, M)];
+                                                    <<"ClaimBatch">> -> io_lib:format("a claim of ~b channel(s), as receiver authorizer",
+                                                                                      [length(maps:get(<<"claims">>, M))])
+                                                end]),
+                    {200, #{<<"signature">> => wallet:sign_typed_data(maps:get(priv, S), TD)}, S}
+            end
     end;
 %% one transfer, within every rule, or a refusal saying which
 sign(#{<<"account">> := Acc, <<"typed_data">> := #{<<"domain">> := D, <<"message">> := M} = TD}, #{me := Me} = S) ->
